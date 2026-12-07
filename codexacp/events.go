@@ -91,8 +91,10 @@ func (s *session) childNotified(thread, method string, params json.RawMessage) {
 	s.tools.observe(method == "item/started", it)
 }
 
-// text takes a piece of the agent's message or of its reasoning; a new
-// part of a reasoning's summary starts after a blank line.
+// text takes a piece of the agent's message or of its reasoning: of its
+// summary or its raw text, whichever the reasoning showed first (see
+// tools.thought); a new part of a reasoning's summary starts after a
+// blank line.
 func (s *session) text(method string, params json.RawMessage) {
 	var d appserver.Delta
 	if !s.decode(method, params, &d) {
@@ -103,9 +105,19 @@ func (s *session) text(method string, params json.RawMessage) {
 		s.update(chunk("agent_message_chunk", d.ItemID, d.Delta))
 		return
 	case "item/reasoning/summaryPartAdded":
+		if !s.tools.summaryPart(d.ItemID) {
+			return
+		}
 		d.Delta = "\n\n"
+	case "item/reasoning/summaryTextDelta":
+		if !s.tools.thought(d.ItemID, summaryText, d.Delta) {
+			return
+		}
+	case "item/reasoning/textDelta":
+		if !s.tools.thought(d.ItemID, rawText, d.Delta) {
+			return
+		}
 	}
-	s.tools.thought(d.ItemID)
 	s.update(chunk("agent_thought_chunk", d.ItemID, d.Delta))
 }
 

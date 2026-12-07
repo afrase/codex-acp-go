@@ -19,26 +19,55 @@ import (
 // rest) as they render for a client that isn't JetBrains AIR.
 type tools struct {
 	mu       sync.Mutex
-	terminal map[string]bool // started commands: true for one shown as a terminal
-	streamed map[string]bool // commands that sent output
-	thoughts map[string]bool // reasonings that came in pieces
-	viewed   map[string]bool // image views already shown
+	terminal map[string]bool          // started commands: true for one shown as a terminal
+	streamed map[string]bool          // commands that sent output
+	thoughts map[string]reasoningText // reasonings that came in pieces: the kind of text shown
+	viewed   map[string]bool          // image views already shown
 	changes  map[string]appserver.Item
 	sources  map[string]string   // started commands' sources
 	mcp      map[string][]string // running MCP calls by server, which an approval names
 }
 
 func newTools() *tools {
-	return &tools{terminal: map[string]bool{}, streamed: map[string]bool{}, thoughts: map[string]bool{}, viewed: map[string]bool{},
+	return &tools{terminal: map[string]bool{}, streamed: map[string]bool{}, thoughts: map[string]reasoningText{}, viewed: map[string]bool{},
 		changes: map[string]appserver.Item{}, sources: map[string]string{}, mcp: map[string][]string{}}
 }
 
-// thought notes a reasoning that came in pieces: its whole text at its
-// end isn't sent again.
-func (t *tools) thought(id string) {
+// reasoningText is the kind of text a reasoning streams: its summary or
+// its raw text.
+type reasoningText uint8
+
+const (
+	summaryText reasoningText = iota + 1
+	rawText
+)
+
+// thought takes a piece of a reasoning's text of kind and says whether
+// it is shown. A provider may send the same reasoning both as a summary
+// and as raw text; a reasoning shows only the kind of its first piece
+// with text, as a shown piece can't be taken back, and the other kind's
+// pieces are dropped. A reasoning shown in pieces isn't sent again whole
+// at its end.
+func (t *tools) thought(id string, kind reasoningText, text string) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.thoughts[id] = true
+	if text == "" {
+		return false
+	}
+	if shown, ok := t.thoughts[id]; ok && shown != kind {
+		return false
+	}
+	t.thoughts[id] = kind
+	return true
+}
+
+// summaryPart says whether a new part of a reasoning's summary starts
+// after a blank line: only one after summary text shown, so a blank line
+// comes between parts and never before the first.
+func (t *tools) summaryPart(id string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.thoughts[id] == summaryText
 }
 
 // turnEnded forgets what only a turn's permission requests need.
@@ -117,7 +146,7 @@ func (t *tools) item(started bool, it appserver.Item) []acp.SessionUpdate {
 		if started {
 			return nil
 		}
-		if t.thoughts[it.ID] {
+		if _, ok := t.thoughts[it.ID]; ok {
 			delete(t.thoughts, it.ID)
 			return nil
 		}

@@ -105,6 +105,59 @@ func TestSecondTurnUsage(t *testing.T) {
 	}
 }
 
+// A reasoning streams its summary or its raw text, never both: a
+// provider may send the same reasoning as both, and the reasoning shows
+// the kind whose text came first. A blank line comes between a summary's
+// parts, never before the first; a reasoning that showed nothing in
+// pieces is sent whole at its end.
+func TestReasoningPieces(t *testing.T) {
+	sum := func(item, text string) note { return delta("item/reasoning/summaryTextDelta", item, text) }
+	raw := func(item, text string) note { return delta("item/reasoning/textDelta", item, text) }
+	part := func(item string, i int) note {
+		return note{Method: "item/reasoning/summaryPartAdded", Params: map[string]any{"threadId": "thr_1", "turnId": "turn_1", "itemId": item, "summaryIndex": i}}
+	}
+	done := func(item string, summary, content []string) note {
+		return itemNote("item/completed", map[string]any{"type": "reasoning", "id": item, "summary": summary, "content": content})
+	}
+	thought := func(item, text string) string {
+		return `{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":` + jsonOf(t, text) + `},"messageId":"` + item + `"}`
+	}
+	both := []string{"The user wants"}
+	for _, c := range []struct {
+		name  string
+		notes []note
+		want  []string
+	}{
+		{"summary only", []note{part("rs_1", 0), sum("rs_1", "The user"), sum("rs_1", " wants"), part("rs_1", 1), sum("rs_1", "Then"),
+			done("rs_1", []string{"The user wants", "Then"}, []string{})},
+			[]string{thought("rs_1", "The user"), thought("rs_1", " wants"), thought("rs_1", "\n\n"), thought("rs_1", "Then")}},
+		{"raw only", []note{raw("rs_1", "The user"), raw("rs_1", " wants"), done("rs_1", []string{}, both)},
+			[]string{thought("rs_1", "The user"), thought("rs_1", " wants")}},
+		{"summary first", []note{part("rs_1", 0), sum("rs_1", "The"), raw("rs_1", "The"), sum("rs_1", " user wants"), raw("rs_1", " user wants"),
+			done("rs_1", both, both)},
+			[]string{thought("rs_1", "The"), thought("rs_1", " user wants")}},
+		{"raw first", []note{raw("rs_1", "The"), part("rs_1", 0), sum("rs_1", "The"), raw("rs_1", " user wants"), sum("rs_1", " user wants"),
+			part("rs_1", 1), sum("rs_1", "Then"), done("rs_1", []string{"The user wants", "Then"}, both)},
+			[]string{thought("rs_1", "The"), thought("rs_1", " user wants")}},
+		{"two reasonings", []note{part("rs_1", 0), sum("rs_1", "One"), raw("rs_1", "One"), done("rs_1", []string{"One"}, []string{"One"}),
+			raw("rs_2", "Two"), part("rs_2", 0), sum("rs_2", "Two"), done("rs_2", []string{"Two"}, []string{"Two"})},
+			[]string{thought("rs_1", "One"), thought("rs_2", "Two")}},
+		{"empty pieces", []note{part("rs_1", 0), sum("rs_1", ""), raw("rs_1", ""), done("rs_1", []string{"Whole"}, []string{})},
+			[]string{thought("rs_1", "Whole")}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := codex()
+			f.Turn("turn_1", "completed", c.notes...)
+			h := initialized(t, f)
+			h.prompt(h.session(), "go")
+			want := strings.Join(append(c.want, `{"sessionUpdate":"session_info_update","title":"go"}`), "\n")
+			if got := h.updates(); got != want {
+				t.Errorf("updates\n%s\nwant\n%s", got, want)
+			}
+		})
+	}
+}
+
 // A prompt's pieces become Codex input as codex-acp makes them.
 func TestPromptInput(t *testing.T) {
 	blocks := []acp.ContentBlock{
