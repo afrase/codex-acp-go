@@ -2,6 +2,14 @@
 
 All notable changes to this module. It follows [Semantic Versioning](https://semver.org); until 1.0, a minor version may change the API.
 
+## v0.3.5 (2026-12-07)
+
+No API change.
+
+- `codexacp`: a reasoning streams its summary or its raw text, never both. A provider that sends reasoning as both a summary and raw text, with the same content, had every piece shown twice while the turn ran. A reasoning now shows the kind whose text comes first and drops the other's. A replay still shows the summary.
+- `codexacp`: a reasoning's summary no longer starts with a blank line; one comes only between its parts.
+- `codexacp`: a fork (or a rewind, which forks) of a titled thread stays titled, where its next prompt was sent as its title and renamed the client's chat. It counts as titled when Codex named it, when it has a prompt, or when the session it was forked from is titled; a fork of an untitled thread is still titled after its first prompt.
+
 ## v0.3.4 (2026-11-21)
 
 No API change.
