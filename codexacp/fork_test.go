@@ -53,6 +53,47 @@ func TestFork(t *testing.T) {
 	}
 }
 
+// A fork of a titled thread keeps the title its chat had: its next
+// prompt sends none, whether the fork has Codex's name, a prompt (Codex's
+// preview), or comes from a titled session here. A fork of an untitled
+// thread is titled after its first prompt.
+func TestForkTitle(t *testing.T) {
+	for _, c := range []struct {
+		name          string
+		forkName      any
+		preview       string
+		titleFrom     bool // the forked session is open here and titled
+		wantTitleSent bool
+	}{
+		{name: "named", forkName: "Named"},
+		{name: "prompted", preview: "Fix the bug"},
+		{name: "titled here", titleFrom: true},
+		{name: "untitled", wantTitleSent: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := codex()
+			fork := appservertest.Thread("thr_9", "/w/proj")
+			fork["name"], fork["preview"] = c.forkName, c.preview
+			f.On("thread/fork", appservertest.Reply(appservertest.Opened(fork)))
+			f.Turn("turn_1", "completed")
+			h := initialized(t, f)
+			from := "thr_1"
+			if c.titleFrom {
+				from = h.session()
+				h.prompt(from, "first")
+			}
+			resp, err := h.conn.ForkSession(t.Context(), &acp.ForkSessionRequest{SessionID: acp.SessionID(from), Cwd: "/w/proj"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.prompt(string(resp.SessionID), "next")
+			if sent := strings.Contains(h.updates(), `"title":"next"`); sent != c.wantTitleSent {
+				t.Errorf("the fork's prompt sent its title: %v\n%s", sent, h.updates())
+			}
+		})
+	}
+}
+
 // Delete archives the thread; one Codex doesn't know is deleted already,
 // any other failure is the client's.
 func TestDelete(t *testing.T) {

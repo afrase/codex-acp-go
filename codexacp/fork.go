@@ -32,6 +32,7 @@ func (a *agent) ForkSession(ctx context.Context, req *acp.ForkSessionRequest) (*
 		return nil, err
 	}
 	s := newSession(a, opened.Thread.ID, req.Cwd)
+	s.titled = a.forkTitled(string(req.SessionID), opened.Thread)
 	if err := a.open(ctx, s, opened); err != nil {
 		a.letGo(ctx, opened.Thread.ID)
 		return nil, err
@@ -40,6 +41,24 @@ func (a *agent) ForkSession(ctx context.Context, req *acp.ForkSessionRequest) (*
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return &acp.ForkSessionResponse{SessionID: acp.SessionID(s.id), Modes: s.settings.modeState(), ConfigOptions: s.settings.options()}, nil
+}
+
+// forkTitled says whether a fork of thread starts titled: the client
+// keeps the title its chat had, so the fork's next prompt mustn't send
+// one. It does when Codex named the fork, when the fork has a prompt
+// (Codex's preview), or when the thread's own session here is titled. A
+// fork of an untitled thread is titled after its first prompt.
+func (a *agent) forkTitled(thread string, fork appserver.Thread) bool {
+	if title(deref(fork.Name)) != "" || title(fork.Preview) != "" {
+		return true
+	}
+	from, err := a.session(acp.SessionID(thread))
+	if err != nil {
+		return false
+	}
+	from.mu.Lock()
+	defer from.mu.Unlock()
+	return from.titled
 }
 
 var segment = regexp.MustCompile(`:segment:\d+$`)
