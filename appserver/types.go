@@ -208,6 +208,9 @@ type ConfigReadResponse struct {
 // ModelListParams is model/list's.
 type ModelListParams struct {
 	Cursor *string `json:"cursor,omitempty"`
+	// ModelProvider lists the models of this configured provider, not
+	// of the app-server's default one.
+	ModelProvider string `json:"modelProvider,omitempty"`
 }
 
 // ModelListResponse is a page of models.

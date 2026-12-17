@@ -274,53 +274,203 @@ func TestSpawnerWithoutKillOrSaid(t *testing.T) {
 	}
 }
 
-// Under a provider other than Codex's own, model/list still names
-// OpenAI's models, which that provider doesn't serve: the session offers
-// the model the config names, and the thread's own when it is another,
-// so a thread left on a model the provider lacks can go back.
+// Under a provider other than Codex's own whose models Codex doesn't
+// know, model/list asked for that provider still names OpenAI's models,
+// which it doesn't serve: the session offers the model the config names,
+// and the thread's own when it is another, so a thread left on a model
+// the provider lacks can go back. A model/list that fails does the same.
 func TestOtherProviderOffersTheConfigsModel(t *testing.T) {
 	const own = "accounts/vendor/models/own-1"
+	for _, tc := range []struct {
+		name string
+		list appservertest.Handler
+	}{
+		{"OpenAI's list", appservertest.Reply(appservertest.Models())},
+		{"no list", appservertest.Fail(-32600, "unknown provider", nil)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := codex()
+			f.On("model/list", tc.list)
+			f.On("thread/settings/update", appservertest.Reply(map[string]any{}))
+			h, resp := otherProvider(t, f, "vendor", "gpt-9-left", own)
+			if got, want := modelOptions(resp.ConfigOptions), "current=gpt-9-left gpt-9-left=9 Left "+own+"=own-1"; got != want {
+				t.Errorf("models %q, want %q", got, want)
+			}
+			set, err := h.conn.SetSessionConfigOption(t.Context(), &acp.SetSessionConfigOptionRequest{SessionID: resp.SessionID, ConfigID: optModel,
+				ValueID: &acp.SetSessionConfigOptionRequestValueID{Value: own}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := modelOptions(set.ConfigOptions), "current="+own+" "+own+"=own-1"; got != want {
+				t.Errorf("after the change, models %q, want %q", got, want)
+			}
+			if got := listCalls(f); got != `{"modelProvider":"vendor"}` {
+				t.Errorf("model/list %s, want the session's provider", got)
+			}
+			if got := string(f.Calls("config/read")[0]); !strings.Contains(got, `"/w/proj"`) {
+				t.Errorf("config/read %s, want the session's folder", got)
+			}
+		})
+	}
+}
+
+// Under a provider whose models Codex knows (from a model catalog, or
+// listed by the provider), model/list asked for that provider names
+// them, the configured one among them: the session offers them all as
+// it does OpenAI's, with their efforts, and another can be picked. The
+// list is asked for the session's provider, since one that isn't the
+// config's default is otherwise answered with the default's models, and
+// it is followed page by page.
+func TestOtherProviderOffersItsListedModels(t *testing.T) {
+	for _, paged := range []bool{false, true} {
+		t.Run(map[bool]string{false: "one page", true: "paged"}[paged], func(t *testing.T) {
+			f := codex()
+			f.On("model/list", bakeryModels(paged))
+			f.On("thread/settings/update", appservertest.Reply(map[string]any{}))
+			h, resp := otherProvider(t, f, "bakery", "bakery-large", "bakery-large")
+			if got, want := modelOptions(resp.ConfigOptions), "current=bakery-large bakery-large=Bakery Large garden-mini=Garden Mini"; got != want {
+				t.Errorf("models %q, want %q", got, want)
+			}
+			if got, want := effortOptions(resp.ConfigOptions), "current=medium low medium high"; got != want {
+				t.Errorf("efforts %q, want %q", got, want)
+			}
+			want := `{"modelProvider":"bakery"}`
+			if paged {
+				want += ` {"cursor":"p2","modelProvider":"bakery"}`
+			}
+			if got := listCalls(f); got != want {
+				t.Errorf("model/list %s, want %s", got, want)
+			}
+			set, err := h.conn.SetSessionConfigOption(t.Context(), &acp.SetSessionConfigOptionRequest{SessionID: resp.SessionID, ConfigID: optModel,
+				ValueID: &acp.SetSessionConfigOptionRequestValueID{Value: "garden-mini"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := modelOptions(set.ConfigOptions), "current=garden-mini bakery-large=Bakery Large garden-mini=Garden Mini"; got != want {
+				t.Errorf("after the change, models %q, want %q", got, want)
+			}
+			if got, want := effortOptions(set.ConfigOptions), "current=low low"; got != want {
+				t.Errorf("after the change, efforts %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// Under Codex's own provider, model/list is asked for the app-server's
+// default provider's models, page by page, as it always was.
+func TestOpenAIModelsListed(t *testing.T) {
 	f := codex()
-	f.On("thread/start", func(json.RawMessage) (any, error) {
-		opened := appservertest.Opened(appservertest.Thread("thr_1", "/w/proj"))
-		opened["modelProvider"], opened["model"] = "vendor", "gpt-9-left"
-		return opened, nil
+	page := appservertest.Models()
+	data := page["data"].([]any)
+	f.On("model/list", func(params json.RawMessage) (any, error) {
+		if strings.Contains(string(params), `"p2"`) {
+			return map[string]any{"data": data[1:], "nextCursor": nil}, nil
+		}
+		return map[string]any{"data": data[:1], "nextCursor": "p2"}, nil
 	})
-	f.On("config/read", appservertest.Reply(map[string]any{"config": map[string]any{"model": own, "model_provider": "vendor"}}))
-	f.On("thread/settings/update", appservertest.Reply(map[string]any{}))
 	h := initialized(t, f)
 	resp, err := h.conn.NewSession(t.Context(), &acp.NewSessionRequest{Cwd: "/w/proj", MCPServers: []acp.MCPServer{}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	models := func(opts []acp.SessionConfigOption) string {
-		var out []string
-		for _, o := range opts {
-			if o.ID != optModel {
-				continue
-			}
-			out = append(out, "current="+string(o.Select.CurrentValue))
-			for _, m := range o.Select.Options.Ungrouped {
-				out = append(out, string(m.Value)+"="+m.Name)
-			}
-		}
-		return strings.Join(out, " ")
-	}
-	if got, want := models(resp.ConfigOptions), "current=gpt-9-left gpt-9-left=9 Left "+own+"=own-1"; got != want {
+	if got, want := modelOptions(resp.ConfigOptions), "current="+appservertest.Model+" "+appservertest.Model+"=Fake One "+appservertest.Model2+"=Fake Two"; got != want {
 		t.Errorf("models %q, want %q", got, want)
 	}
-	set, err := h.conn.SetSessionConfigOption(t.Context(), &acp.SetSessionConfigOptionRequest{SessionID: resp.SessionID, ConfigID: optModel,
-		ValueID: &acp.SetSessionConfigOptionRequestValueID{Value: own}})
+	if got, want := listCalls(f), `{} {"cursor":"p2"}`; got != want {
+		t.Errorf("model/list %s, want %s", got, want)
+	}
+	if n := len(f.Calls("config/read")); n != 0 {
+		t.Errorf("config/read called %d times", n)
+	}
+}
+
+// otherProvider opens a session in /w/proj whose thread is on provider
+// and model, with the config naming configured.
+func otherProvider(t *testing.T, f *appservertest.Fake, provider, model, configured string) (*harness, *acp.NewSessionResponse) {
+	t.Helper()
+	f.On("thread/start", func(json.RawMessage) (any, error) {
+		opened := appservertest.Opened(appservertest.Thread("thr_1", "/w/proj"))
+		opened["modelProvider"], opened["model"] = provider, model
+		return opened, nil
+	})
+	f.On("config/read", appservertest.Reply(map[string]any{"config": map[string]any{"model": configured, "model_provider": provider}}))
+	h := initialized(t, f)
+	resp, err := h.conn.NewSession(t.Context(), &acp.NewSessionRequest{Cwd: "/w/proj", MCPServers: []acp.MCPServer{}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := models(set.ConfigOptions), "current="+own+" "+own+"=own-1"; got != want {
-		t.Errorf("after the change, models %q, want %q", got, want)
+	return h, resp
+}
+
+// bakeryModels answers model/list as Codex does with a model catalog for
+// the provider "bakery" that isn't the config's default: its models when
+// asked for that provider, on two pages when paged, and OpenAI's (the
+// fake's) when not.
+func bakeryModels(paged bool) appservertest.Handler {
+	efforts := func(levels ...string) []map[string]any {
+		var out []map[string]any
+		for _, l := range levels {
+			out = append(out, map[string]any{"reasoningEffort": l, "description": l})
+		}
+		return out
 	}
-	if n := len(f.Calls("model/list")); n != 0 {
-		t.Errorf("model/list called %d times", n)
+	large := map[string]any{"id": "bakery-large", "model": "bakery-large", "displayName": "Bakery Large", "description": "", "hidden": false,
+		"supportedReasoningEfforts": efforts("low", "medium", "high"), "defaultReasoningEffort": "medium", "isDefault": true}
+	mini := map[string]any{"id": "garden-mini", "model": "garden-mini", "displayName": "Garden Mini", "description": "", "hidden": false,
+		"supportedReasoningEfforts": efforts("low"), "defaultReasoningEffort": "low", "isDefault": false}
+	return func(params json.RawMessage) (any, error) {
+		var p struct {
+			Cursor        string `json:"cursor"`
+			ModelProvider string `json:"modelProvider"`
+		}
+		_ = json.Unmarshal(params, &p)
+		switch {
+		case p.ModelProvider != "bakery":
+			return appservertest.Models(), nil
+		case !paged:
+			return map[string]any{"data": []any{large, mini}, "nextCursor": nil}, nil
+		case p.Cursor == "p2":
+			return map[string]any{"data": []any{mini}, "nextCursor": nil}, nil
+		default:
+			return map[string]any{"data": []any{large}, "nextCursor": "p2"}, nil
+		}
 	}
-	if got := string(f.Calls("config/read")[0]); !strings.Contains(got, `"/w/proj"`) {
-		t.Errorf("config/read %s, want the session's folder", got)
+}
+
+// listCalls is every model/list call's params, in order.
+func listCalls(f *appservertest.Fake) string {
+	var out []string
+	for _, c := range f.Calls("model/list") {
+		out = append(out, string(c))
 	}
+	return strings.Join(out, " ")
+}
+
+// modelOptions is the model option: its current value and each choice.
+func modelOptions(opts []acp.SessionConfigOption) string {
+	return selectValues(opts, optModel, true)
+}
+
+// effortOptions is the reasoning effort option: its current value and
+// each choice, or "" when there is none.
+func effortOptions(opts []acp.SessionConfigOption) string {
+	return selectValues(opts, optEffort, false)
+}
+
+func selectValues(opts []acp.SessionConfigOption, id string, named bool) string {
+	var out []string
+	for _, o := range opts {
+		if string(o.ID) != id {
+			continue
+		}
+		out = append(out, "current="+string(o.Select.CurrentValue))
+		for _, m := range o.Select.Options.Ungrouped {
+			if named {
+				out = append(out, string(m.Value)+"="+m.Name)
+			} else {
+				out = append(out, string(m.Value))
+			}
+		}
+	}
+	return strings.Join(out, " ")
 }

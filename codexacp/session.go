@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sync"
 
 	acp "github.com/afrase/acp-go/unstable"
@@ -76,9 +77,11 @@ func (a *agent) open(ctx context.Context, s *session, opened appserver.ThreadOpe
 const openAI = "openai"
 
 // offered is the models a thread of provider offers: Codex's own list
-// under its own provider. Under any other, model/list still answers
-// with OpenAI's models, which that provider doesn't serve, so the
-// thread offers the model the config names from cwd and no more; the
+// under its own provider. Under any other, model/list answers with that
+// provider's models when Codex knows them (a model catalog, or models
+// the provider lists), and else with OpenAI's, which that provider
+// doesn't serve. So the list is offered when it names the model the
+// config names from cwd, and that model alone when it doesn't; the
 // thread's own model joins it in the options when it is another.
 func (a *agent) offered(ctx context.Context, cwd, provider string) ([]appserver.Model, error) {
 	if provider != "" && provider != openAI {
@@ -86,12 +89,19 @@ func (a *agent) offered(ctx context.Context, cwd, provider string) ([]appserver.
 		// leaves read empty: the thread's own model alone.
 		var read appserver.ConfigReadResponse
 		_ = a.call(ctx, "config/read", appserver.ConfigReadParams{Cwd: cwd}, &read)
-		if read.Config.Model == "" {
+		configured := read.Config.Model
+		if configured == "" {
 			return nil, nil
 		}
-		return []appserver.Model{{ID: read.Config.Model, DisplayName: read.Config.Model, IsDefault: true}}, nil
+		// A Codex that can't list the provider's models offers the
+		// configured one, as it did before it was asked.
+		models, err := a.models(ctx, provider)
+		if err == nil && slices.ContainsFunc(models, func(m appserver.Model) bool { return m.ID == configured }) {
+			return models, nil
+		}
+		return []appserver.Model{{ID: configured, DisplayName: configured, IsDefault: true}}, nil
 	}
-	models, err := a.models(ctx)
+	models, err := a.models(ctx, "")
 	if err != nil {
 		return nil, err
 	}
@@ -101,13 +111,14 @@ func (a *agent) offered(ctx context.Context, cwd, provider string) ([]appserver.
 	return models, nil
 }
 
-// models is every page of model/list.
-func (a *agent) models(ctx context.Context) ([]appserver.Model, error) {
+// models is every page of model/list, of provider's models when it is
+// named, else of the app-server's default provider's.
+func (a *agent) models(ctx context.Context, provider string) ([]appserver.Model, error) {
 	var out []appserver.Model
 	var cursor *string
 	for range 100 { // a server that pages forever ends somewhere
 		var page appserver.ModelListResponse
-		if err := a.call(ctx, "model/list", appserver.ModelListParams{Cursor: cursor}, &page); err != nil {
+		if err := a.call(ctx, "model/list", appserver.ModelListParams{Cursor: cursor, ModelProvider: provider}, &page); err != nil {
 			return nil, err
 		}
 		out = append(out, page.Data...)
