@@ -291,14 +291,17 @@ type UserInput struct {
 	Name         string `json:"name,omitempty"` // mention's, skill's
 }
 
-// MarshalJSON writes text_elements for text, which Codex requires.
+// MarshalJSON writes text and text_elements for text, even empty, which
+// Codex requires: an empty text without "text" (a prompt of an image
+// alone) is refused, "Invalid request: missing field `text`".
 func (u UserInput) MarshalJSON() ([]byte, error) {
 	type plain UserInput
 	if u.Type == "text" {
 		return json.Marshal(struct {
 			plain
-			TextElements []any `json:"text_elements"`
-		}{plain(u), append([]any{}, u.TextElements...)})
+			Text         string `json:"text"`
+			TextElements []any  `json:"text_elements"`
+		}{plain(u), u.Text, append([]any{}, u.TextElements...)})
 	}
 	return json.Marshal(plain(u))
 }

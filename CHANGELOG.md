@@ -2,6 +2,12 @@
 
 All notable changes to this module. It follows [Semantic Versioning](https://semver.org); until 1.0, a minor version may change the API.
 
+## v0.4.1 (2026-12-17)
+
+No API change.
+
+- `appserver`: a text input with no text is written with its `text`, empty, as Codex requires. A prompt of an image alone, whose text block a client left empty, went to Codex without `text`, and `turn/start` and `turn/steer` refused it ("Invalid request: missing field `text`"), which a client saw as an internal error.
+
 ## v0.4.0 (2026-12-17)
 
 - `codexacp`: a session whose model provider isn't OpenAI offers the models Codex lists for that provider, with their reasoning efforts, when the list includes the model its `config.toml` names. Codex lists a provider's models when it knows them (a `model_catalog_json` file, a provider's `model_catalog_url`, or models the provider lists), so a session on such a provider offered one model and no reasoning effort, and turned down a change to any other. `model/list` is asked for the session's provider, page by page; a list that leaves out the configured model, such as OpenAI's models for a provider Codex knows no models of, or a `model/list` that fails, still offers the configured model alone.

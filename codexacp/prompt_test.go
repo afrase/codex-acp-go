@@ -179,6 +179,17 @@ func TestPromptInput(t *testing.T) {
 	}
 }
 
+// A prompt of an image alone, its text block empty (a client's message
+// with no words), goes to Codex with the text it requires: without it
+// turn/start is refused, "Invalid request: missing field `text`".
+func TestPromptInputOfAnImageAlone(t *testing.T) {
+	blocks := []acp.ContentBlock{textBlock(""), {Type: "image", Image: &acp.ImageContent{Data: "AAA=", MimeType: "image/png"}}}
+	want := `[{"type":"text","text":"","text_elements":[]},{"type":"image","url":"data:image/png;base64,AAA="}]`
+	if got := jsonOf(t, promptInput(blocks)); got != want {
+		t.Errorf("input\n%s\nwant\n%s", got, want)
+	}
+}
+
 // An image goes only to a model that takes images.
 func TestImageNeedsAModelThatTakesIt(t *testing.T) {
 	f := codex()

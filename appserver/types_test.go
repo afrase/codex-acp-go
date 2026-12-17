@@ -67,14 +67,15 @@ func TestDecodeItem(t *testing.T) {
 	}
 }
 
-// Text input carries text_elements, even empty, as Codex requires; an
-// image doesn't.
+// Text input carries its text and text_elements, even empty, as Codex
+// requires (an empty text without "text" is refused: "Invalid request:
+// missing field `text`"); an image doesn't.
 func TestUserInputJSON(t *testing.T) {
-	b, err := json.Marshal([]UserInput{{Type: "text", Text: "hi"}, {Type: "image", URL: "https://x/y.png"}})
+	b, err := json.Marshal([]UserInput{{Type: "text", Text: "hi"}, {Type: "text"}, {Type: "image", URL: "https://x/y.png"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := string(b); got != `[{"type":"text","text":"hi","text_elements":[]},{"type":"image","url":"https://x/y.png"}]` {
+	if got := string(b); got != `[{"type":"text","text":"hi","text_elements":[]},{"type":"text","text":"","text_elements":[]},{"type":"image","url":"https://x/y.png"}]` {
 		t.Errorf("got %s", got)
 	}
 }
