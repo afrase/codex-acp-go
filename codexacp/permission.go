@@ -134,6 +134,7 @@ func (s *session) approveCommand(ctx context.Context, p appserver.CommandApprova
 }
 
 // approveFileChange asks whether Codex may write the files of a change.
+// A subagent's shows its diffs: the client was never shown its call.
 func (s *session) approveFileChange(ctx context.Context, p appserver.FileChangeApproval) appserver.Decision {
 	s.tools.mu.Lock()
 	item := s.tools.changes[p.ItemID]
@@ -145,6 +146,9 @@ func (s *session) approveFileChange(ctx context.Context, p appserver.FileChangeA
 			seen = append(seen, c.Path)
 			call.Locations = append(call.Locations, acp.ToolCallLocation{Path: c.Path})
 		}
+	}
+	if p.ThreadID != s.id {
+		call.Content = diffs(item.Changes)
 	}
 	return s.ask(ctx, call, []offer{
 		{permission("allow_once", "Yes, proceed", "allow_once"), "accept"},

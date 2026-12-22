@@ -24,13 +24,13 @@ type tools struct {
 	thoughts map[string]reasoningText // reasonings that came in pieces: the kind of text shown
 	viewed   map[string]bool          // image views already shown
 	changes  map[string]appserver.Item
-	sources  map[string]string   // started commands' sources
-	mcp      map[string][]string // running MCP calls by server, which an approval names
+	sources  map[string]string           // started commands' sources
+	mcp      map[string][]appserver.Item // running MCP calls by server, which an approval names
 }
 
 func newTools() *tools {
 	return &tools{terminal: map[string]bool{}, streamed: map[string]bool{}, thoughts: map[string]reasoningText{}, viewed: map[string]bool{},
-		changes: map[string]appserver.Item{}, sources: map[string]string{}, mcp: map[string][]string{}}
+		changes: map[string]appserver.Item{}, sources: map[string]string{}, mcp: map[string][]appserver.Item{}}
 }
 
 // reasoningText is the kind of text a reasoning streams: its summary or
@@ -80,17 +80,17 @@ func (t *tools) turnEnded() {
 }
 
 // pendingMCP takes the call an MCP tool approval of server is about: the
-// one call of that server running, or "" when there are none or several,
-// as codex-acp correlates them (the request names no call).
-func (t *tools) pendingMCP(server string) string {
+// one call of that server running, or one with no id when there are none
+// or several, as codex-acp correlates them (the request names no call).
+func (t *tools) pendingMCP(server string) appserver.Item {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	ids := t.mcp[server]
-	if len(ids) != 1 {
-		return ""
+	calls := t.mcp[server]
+	if len(calls) != 1 {
+		return appserver.Item{}
 	}
 	delete(t.mcp, server)
-	return ids[0]
+	return calls[0]
 }
 
 // observe notes a subagent's item that an approval may name.
@@ -118,9 +118,9 @@ func (t *tools) note(started bool, it appserver.Item) {
 		}
 	case "mcpToolCall":
 		if started {
-			t.mcp[it.Server] = append(t.mcp[it.Server], it.ID)
+			t.mcp[it.Server] = append(t.mcp[it.Server], it)
 		} else {
-			t.mcp[it.Server] = slices.DeleteFunc(t.mcp[it.Server], func(id string) bool { return id == it.ID })
+			t.mcp[it.Server] = slices.DeleteFunc(t.mcp[it.Server], func(c appserver.Item) bool { return c.ID == it.ID })
 		}
 	}
 }
@@ -174,10 +174,10 @@ func (t *tools) item(started bool, it appserver.Item) []acp.SessionUpdate {
 func (t *tools) other(started bool, it appserver.Item) []acp.SessionUpdate {
 	switch it.Type {
 	case "mcpToolCall":
-		input := raw(map[string]any{"server": it.Server, "tool": it.Tool, "arguments": it.Arguments})
+		input := mcpInput(it)
 		meta := map[string]any{"is_mcp_tool_call": true}
 		if started {
-			return []acp.SessionUpdate{call(acp.ToolCall{ToolCallID: acp.ToolCallID(it.ID), Title: "mcp." + it.Server + "." + it.Tool, Kind: "execute",
+			return []acp.SessionUpdate{call(acp.ToolCall{ToolCallID: acp.ToolCallID(it.ID), Title: mcpTitle(it), Kind: "execute",
 				Status: status(it.Status), RawInput: input, RawOutput: mcpOutput(it), Meta: meta})}
 		}
 		return []acp.SessionUpdate{callUpdate(acp.ToolCallUpdate{ToolCallID: acp.ToolCallID(it.ID), Status: endStatus(it.Status),
@@ -392,6 +392,12 @@ func searchTitle(it appserver.Item) string {
 		return title
 	}
 	return "Web search"
+}
+
+func mcpTitle(it appserver.Item) string { return "mcp." + it.Server + "." + it.Tool }
+
+func mcpInput(it appserver.Item) json.RawMessage {
+	return raw(map[string]any{"server": it.Server, "tool": it.Tool, "arguments": it.Arguments})
 }
 
 // mcpOutput is an MCP call's result and error, once it has either.

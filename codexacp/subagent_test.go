@@ -98,3 +98,41 @@ func TestSubagentOfClosedSession(t *testing.T) {
 		t.Errorf("closed session: %s, %v", got, err)
 	}
 }
+
+// A subagent's calls are never shown, so its approvals say what they
+// allow: an edit's diffs, and an MCP call's title, input and the server's
+// message.
+func TestSubagentApprovalsSayWhat(t *testing.T) {
+	f := codex()
+	f.Turn("turn_1", "completed", itemNote("item/completed", map[string]any{
+		"type": "collabAgentToolCall", "id": "call_spawn", "tool": "spawnAgent", "status": "completed",
+		"senderThreadId": "thr_1", "receiverThreadIds": []string{"thr_child"}, "agentsStates": map[string]any{}}))
+	h := initialized(t, f)
+	h.c.permit = pick("allow_once")
+	h.prompt(h.session(), "go")
+	for i, c := range []struct {
+		item   map[string]any
+		method string
+		params map[string]any
+		want   string
+	}{
+		{map[string]any{"type": "fileChange", "id": "call_e", "status": "inProgress", "changes": []any{
+			map[string]any{"path": "/w/proj/menu.txt", "kind": map[string]any{"type": "add"}, "diff": "rye\n"}}},
+			"item/fileChange/requestApproval", map[string]any{"itemId": "call_e", "reason": nil},
+			`{"toolCallId":"call_e","kind":"edit","status":"pending","title":"Edit files","content":[{"type":"diff","path":"/w/proj/menu.txt","newText":"rye\n","_meta":{"kind":"add"}}],"locations":[{"path":"/w/proj/menu.txt"}]}`},
+		{map[string]any{"type": "mcpToolCall", "id": "call_m", "server": "bakery", "tool": "order", "status": "inProgress",
+			"arguments": map[string]any{"loaves": 10}, "result": nil, "error": nil},
+			"mcpServer/elicitation/request", map[string]any{"serverName": "bakery", "mode": "form", "message": "Allow order?",
+				"requestedSchema": map[string]any{"type": "object", "properties": map[string]any{}}, "_meta": map[string]any{"codex_approval_kind": "mcp_tool_call"}},
+			`{"toolCallId":"call_m","kind":"execute","status":"pending","title":"mcp.bakery.order","content":[{"type":"content","content":{"type":"text","text":"Allow order?"}}],"rawInput":{"arguments":{"loaves":10},"server":"bakery","tool":"order"}}`},
+	} {
+		f.Notify("item/started", map[string]any{"threadId": "thr_child", "turnId": "turn_c", "item": c.item})
+		c.params["threadId"], c.params["turnId"] = "thr_child", "turn_c"
+		if _, err := f.Ask(bounded(t), c.method, c.params); err != nil {
+			t.Fatal(err)
+		}
+		if got := jsonOf(t, h.waitAsked(i+1).ToolCall); got != c.want {
+			t.Errorf("asked\n%s\nwant\n%s", got, c.want)
+		}
+	}
+}

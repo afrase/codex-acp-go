@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	acp "github.com/afrase/acp-go/unstable"
+
+	"github.com/afrase/codex-acp-go/appserver"
 )
 
 // What Codex asks of the user besides approvals, as codex-acp asks it
@@ -194,9 +196,9 @@ var cancelled = map[string]any{"action": "cancel", "content": nil, "_meta": nil}
 func (s *session) askMCP(ctx context.Context, e mcpElicitation) any {
 	approval := e.Meta["codex_approval_kind"] == "mcp_tool_call" && e.messageOnly()
 	persist := e.persists()
-	var callID string
+	var of appserver.Item // the call it approves
 	if approval {
-		callID = s.tools.pendingMCP(e.ServerName)
+		of = s.tools.pendingMCP(e.ServerName)
 	}
 	s.a.mu.Lock()
 	forms := s.a.forms
@@ -205,12 +207,12 @@ func (s *session) askMCP(ctx context.Context, e mcpElicitation) any {
 		if !forms {
 			return cancelled
 		}
-		return s.mcpForm(ctx, e, callID)
+		return s.mcpForm(ctx, e, of.ID)
 	}
 	if !e.messageOnly() && e.Mode != "url" {
 		return cancelled
 	}
-	call, standalone := s.mcpCall(e, approval, callID)
+	call, standalone := s.mcpCall(e, approval, of)
 	var meta map[string]any
 	if approval && e.Mode != "url" {
 		meta = map[string]any{"is_mcp_tool_approval": true}
@@ -237,22 +239,27 @@ func (s *session) askMCP(ctx context.Context, e mcpElicitation) any {
 	switch {
 	case standalone:
 		s.update(callUpdate(acp.ToolCallUpdate{ToolCallID: call.ToolCallID, Status: "completed", RawOutput: raw(map[string]any{"action": answer["action"]})}))
-	case callID != "" && answer["action"] == "accept":
-		s.update(callUpdate(acp.ToolCallUpdate{ToolCallID: acp.ToolCallID(callID), Status: "in_progress"}))
+	case of.ID != "" && answer["action"] == "accept":
+		s.update(callUpdate(acp.ToolCallUpdate{ToolCallID: acp.ToolCallID(of.ID), Status: "in_progress"}))
 	}
 	return answer
 }
 
 // mcpCall is the tool call an MCP permission request is about: the tool's
-// own, else one of its own (standalone).
-func (s *session) mcpCall(e mcpElicitation, approval bool, callID string) (acp.ToolCallUpdate, bool) {
+// own, else one of its own (standalone). A subagent's says what it is:
+// the client was never shown it.
+func (s *session) mcpCall(e mcpElicitation, approval bool, of appserver.Item) (acp.ToolCallUpdate, bool) {
 	if e.Mode == "url" {
 		return acp.ToolCallUpdate{ToolCallID: acp.ToolCallID("elicitation-" + e.ElicitationID), Kind: "fetch", Status: "pending",
 			Title: "MCP server requests to open a URL", RawInput: raw(map[string]any{"serverName": e.ServerName, "description": e.Message, "url": e.URL}),
 			Content: []acp.ToolCallContent{content(textBlock(e.Message))}}, true
 	}
-	if callID != "" {
-		return acp.ToolCallUpdate{ToolCallID: acp.ToolCallID(callID), Kind: "execute", Status: "pending"}, false
+	if of.ID != "" {
+		call := acp.ToolCallUpdate{ToolCallID: acp.ToolCallID(of.ID), Kind: "execute", Status: "pending"}
+		if e.ThreadID != s.id {
+			call.Title, call.RawInput, call.Content = mcpTitle(of), mcpInput(of), []acp.ToolCallContent{content(textBlock(e.Message))}
+		}
+		return call, false
 	}
 	kind, title := "other", "Question from MCP server"
 	if approval {
