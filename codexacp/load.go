@@ -62,6 +62,14 @@ func (a *agent) reopen(ctx context.Context, id, cwd string, servers []acp.MCPSer
 	if err != nil {
 		return nil, opened, false, err
 	}
+	a.mu.Lock()
+	a.early[id] = nil
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		delete(a.early, id)
+		a.mu.Unlock()
+	}()
 	materialized := true
 	err = a.call(ctx, "thread/resume", appserver.ThreadResumeParams{ThreadID: id, Cwd: cwd, Config: config, ExcludeTurns: true}, &opened)
 	switch details := errorDetails(err); {

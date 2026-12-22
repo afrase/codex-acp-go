@@ -2,6 +2,12 @@
 
 All notable changes to this module. It follows [Semantic Versioning](https://semver.org); until 1.0, a minor version may change the API.
 
+## v0.4.3 (2026-12-22)
+
+No API change.
+
+- `codexacp`: a load or a resume passes on the thread's status Codex gives before the session is open (`_meta.codex.threadStatus` of a `session_info_update`). Codex takes an active goal up at `thread/resume` and says "active" while the agent still asks for the models; that word was dropped, so a client couldn't tell that Codex worked until the turn's first text.
+
 ## v0.4.2 (2026-12-22)
 
 No API change.

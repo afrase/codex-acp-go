@@ -86,6 +86,31 @@ func TestLoadReplays(t *testing.T) {
 		`{"sessionUpdate":"tool_call","toolCallId":"cc_1","title":"Compact conversation","kind":"think","status":"completed"}`)
 }
 
+// What Codex says of a thread's status before its session is open here,
+// such as a goal's turn it takes up at the resume, reaches the client: the
+// last of it, once. Codex says it no more until the turn ends.
+func TestLoadPassesOnTheStatus(t *testing.T) {
+	f := codex()
+	f.On("thread/resume", appservertest.Reply(appservertest.Opened(appservertest.Thread("thr_1", "/w/proj"))))
+	says := func(status map[string]any) {
+		f.Notify("thread/status/changed", map[string]any{"threadId": "thr_1", "status": status})
+	}
+	f.On("model/list", func(json.RawMessage) (any, error) {
+		says(map[string]any{"type": "idle"})
+		says(map[string]any{"type": "active", "activeFlags": []string{}})
+		ownTurn(t, f, "turn_2")
+		return appservertest.Models(), nil
+	})
+	h := initialized(t, f)
+	if _, err := h.conn.ResumeSession(t.Context(), &acp.ResumeSessionRequest{SessionID: "thr_1", Cwd: "/w/proj"}); err != nil {
+		t.Fatal(err)
+	}
+	says(map[string]any{"type": "idle"})
+	check(t, h.waitUpdates(2),
+		`{"sessionUpdate":"session_info_update","_meta":{"codex":{"threadStatus":{"activeFlags":[],"type":"active"}}}}`,
+		`{"sessionUpdate":"session_info_update","_meta":{"codex":{"threadStatus":{"type":"idle"}}}}`)
+}
+
 // A legacy thread's history is its turns' items; a named thread's title
 // is its name. Resume replays nothing.
 func TestLoadLegacyAndResume(t *testing.T) {

@@ -62,6 +62,9 @@ func (a *agent) open(ctx context.Context, s *session, opened appserver.ThreadOpe
 	a.mu.Lock()
 	old := a.sessions[s.id]
 	a.sessions[s.id] = s
+	if status := a.early[s.id]; status != nil { // under the lock: a later one can't pass it
+		s.info("thread/status/changed", status)
+	}
 	a.mu.Unlock()
 	if old != nil { // loaded again: the new session takes the thread's notifications
 		if t := old.running(); t != nil {

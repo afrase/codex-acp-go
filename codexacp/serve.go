@@ -64,6 +64,9 @@ type agent struct {
 	// a prompt's, or one Codex started by itself (toward a goal), maybe
 	// before the thread's session was open here.
 	turns map[string]string
+	// early has each thread that reopens, with the last status Codex gave
+	// it before its session was open here (nil: none), for open to pass on.
+	early map[string]json.RawMessage
 }
 
 // Serve runs the agent on r and w, the client's streams, until the client
@@ -73,7 +76,7 @@ type agent struct {
 // first, an error saying so when the app-server exited on its own, and
 // otherwise what broke the connection.
 func Serve(ctx context.Context, r io.Reader, w io.Writer, cfg Config) error {
-	a := &agent{cfg: cfg, log: cfg.Log, grace: interruptGrace, sessions: map[string]*session{}, children: map[string]string{}, turns: map[string]string{}}
+	a := &agent{cfg: cfg, log: cfg.Log, grace: interruptGrace, sessions: map[string]*session{}, children: map[string]string{}, turns: map[string]string{}, early: map[string]json.RawMessage{}}
 	if a.log == nil {
 		a.log = slog.New(slog.DiscardHandler)
 	}
@@ -304,6 +307,9 @@ func (r router) Notified(method string, params json.RawMessage) {
 	}
 	s := r.a.sessions[tid]
 	root := r.a.rootOf(tid)
+	if _, opening := r.a.early[tid]; opening && s == nil && method == "thread/status/changed" {
+		r.a.early[tid] = params
+	}
 	var all []*session
 	if tid == "" {
 		for _, s := range r.a.sessions {
