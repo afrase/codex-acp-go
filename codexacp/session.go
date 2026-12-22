@@ -179,8 +179,8 @@ func (a *agent) CloseSession(ctx context.Context, req *acp.CloseSessionRequest) 
 	return &acp.CloseSessionResponse{}, nil
 }
 
-// closeSession closes s: its turn interrupted first, then its thread
-// unsubscribed.
+// closeSession closes s: its turn interrupted first, a prompt's or one
+// Codex runs by itself, then its thread unsubscribed.
 func (a *agent) closeSession(ctx context.Context, s *session) error {
 	a.mu.Lock()
 	delete(a.sessions, s.id)
@@ -202,6 +202,7 @@ func (a *agent) closeSession(ctx context.Context, s *session) error {
 		}
 		t.interruptSent(ctx)
 	}
+	s.interruptOwn(ctx)
 	s.end(fmt.Errorf("session %s closed", s.id))
 	return a.call(ctx, "thread/unsubscribe", appserver.ThreadID{ThreadID: s.id}, nil)
 }

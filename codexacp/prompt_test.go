@@ -670,3 +670,148 @@ func TestWithdrawnDuringTurnStart(t *testing.T) {
 		t.Errorf("turn/interrupt %s", got)
 	}
 }
+
+// goalCodex is a fake whose thread thr_1 has a goal in status: Codex
+// works on it by itself, in turns no prompt started.
+func goalCodex(status string) *appservertest.Fake {
+	f := codex()
+	f.On("turn/interrupt", appservertest.Reply(map[string]any{}))
+	f.On("thread/goal/get", appservertest.Reply(map[string]any{"goal": map[string]any{"threadId": "thr_1", "objective": "bake ten loaves", "status": status}}))
+	f.On("thread/goal/set", appservertest.Reply(map[string]any{}))
+	return f
+}
+
+// ownTurn has the fake start turn id by itself; the agent has read that
+// once it returns.
+func ownTurn(t *testing.T, f *appservertest.Fake, id string) {
+	t.Helper()
+	f.Notify("turn/started", map[string]any{"threadId": "thr_1", "turn": appservertest.TurnOf(id, "inProgress")})
+	// Answered after what was sent before it is read.
+	if _, err := f.Ask(bounded(t), "test/sync", map[string]any{"threadId": "none"}); err != nil {
+		t.Error(err)
+	}
+}
+
+// A cancel with no prompt running interrupts the turn Codex runs by
+// itself toward a goal, refuses what that turn still asks, and pauses the
+// goal, so Codex starts no other: one that starts before the goal is
+// paused is interrupted too. A later prompt runs.
+func TestCancelStopsAGoal(t *testing.T) {
+	f := goalCodex("active")
+	f.On("thread/goal/set", func(json.RawMessage) (any, error) { // Codex was between two turns
+		ownTurn(t, f, "turn_3")
+		return map[string]any{}, nil
+	})
+	h := initialized(t, f)
+	sid := h.session()
+	ownTurn(t, f, "turn_2")
+	if err := h.conn.Cancel(t.Context(), &acp.CancelNotification{SessionID: acp.SessionID(sid)}); err != nil {
+		t.Fatal(err)
+	}
+	for i, id := range []string{"turn_2", "turn_3"} {
+		got, err := f.Await(bounded(t), "turn/interrupt", i)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != `{"threadId":"thr_1","turnId":"`+id+`"}` {
+			t.Errorf("turn/interrupt %s, want %s", got, id)
+		}
+		approval := map[string]any{"threadId": "thr_1", "turnId": id, "itemId": "call_1", "reason": nil}
+		if got, err := f.Ask(bounded(t), "item/fileChange/requestApproval", approval); err != nil || string(got) != `{"decision":"cancel"}` {
+			t.Errorf("asked by %s: %s, %v", id, got, err)
+		}
+	}
+	if got := f.Calls("thread/goal/set"); len(got) != 1 || string(got[0]) != `{"status":"paused","threadId":"thr_1"}` {
+		t.Errorf("thread/goal/set %s", got)
+	}
+	f.Notify("turn/completed", map[string]any{"threadId": "thr_1", "turn": appservertest.TurnOf("turn_3", "interrupted")})
+	f.Turn("turn_4", "completed")
+	if resp := h.prompt(sid, "hello"); resp.StopReason != acp.StopReasonEndTurn {
+		t.Errorf("a later prompt ended %s", resp.StopReason)
+	}
+	if n := len(f.Calls("turn/interrupt")); n != 2 {
+		t.Errorf("%d interrupts, want 2", n)
+	}
+}
+
+// A cancel leaves a goal that isn't active as it is.
+func TestCancelLeavesAFinishedGoal(t *testing.T) {
+	f := goalCodex("complete")
+	h := initialized(t, f)
+	sid := h.session()
+	if err := h.conn.Cancel(t.Context(), &acp.CancelNotification{SessionID: acp.SessionID(sid)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Await(bounded(t), "thread/goal/get", 0); err != nil {
+		t.Fatal(err)
+	}
+	f.Turn("turn_1", "completed")
+	h.prompt(sid, "hello")
+	if got := f.Calls("thread/goal/set"); len(got) != 0 {
+		t.Errorf("thread/goal/set %s", got)
+	}
+}
+
+// A session closed while Codex works on a goal by itself interrupts that
+// turn before it unsubscribes: the thread would work on unheard. So does
+// one whose load fails after the resume set Codex to work again.
+func TestCloseInterruptsAGoalsTurn(t *testing.T) {
+	const want = `turn/interrupt {"threadId":"thr_1","turnId":"turn_2"}, thread/unsubscribe {"threadId":"thr_1"}`
+	sent := func(f *appservertest.Fake) string {
+		var order []string
+		for _, c := range f.All() {
+			if c.Method == "turn/interrupt" || c.Method == "thread/unsubscribe" {
+				order = append(order, c.Method+" "+string(c.Params))
+			}
+		}
+		return strings.Join(order, ", ")
+	}
+	t.Run("close", func(t *testing.T) {
+		f := goalCodex("active")
+		h := initialized(t, f)
+		sid := h.session()
+		ownTurn(t, f, "turn_2")
+		if _, err := h.conn.CloseSession(t.Context(), &acp.CloseSessionRequest{SessionID: acp.SessionID(sid)}); err != nil {
+			t.Fatal(err)
+		}
+		if got := sent(f); got != want {
+			t.Errorf("sent %s", got)
+		}
+	})
+	t.Run("failed load", func(t *testing.T) {
+		f := goalCodex("active")
+		f.On("thread/resume", appservertest.Reply(appservertest.Opened(appservertest.Thread("thr_1", "/w/proj"))))
+		f.On("model/list", func(json.RawMessage) (any, error) {
+			ownTurn(t, f, "turn_2")
+			return nil, errors.New("models unavailable")
+		})
+		h := initialized(t, f)
+		if _, err := h.conn.LoadSession(t.Context(), &acp.LoadSessionRequest{SessionID: "thr_1", Cwd: "/w/proj", MCPServers: []acp.MCPServer{}}); err == nil {
+			t.Fatal("a load without models")
+		}
+		if got := sent(f); got != want {
+			t.Errorf("sent %s", got)
+		}
+	})
+}
+
+// A goal's turn that Codex starts at the resume, before the session is
+// open here, is still a cancel's to stop.
+func TestCancelAfterLoadStopsAGoal(t *testing.T) {
+	f := goalCodex("active")
+	f.On("thread/resume", appservertest.Reply(appservertest.Opened(appservertest.Thread("thr_1", "/w/proj"))))
+	f.On("model/list", func(json.RawMessage) (any, error) {
+		ownTurn(t, f, "turn_2")
+		return appservertest.Models(), nil
+	})
+	h := initialized(t, f)
+	if _, err := h.conn.LoadSession(t.Context(), &acp.LoadSessionRequest{SessionID: "thr_1", Cwd: "/w/proj", MCPServers: []acp.MCPServer{}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.conn.Cancel(t.Context(), &acp.CancelNotification{SessionID: "thr_1"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := f.Await(bounded(t), "turn/interrupt", 0); err != nil || string(got) != `{"threadId":"thr_1","turnId":"turn_2"}` {
+		t.Errorf("turn/interrupt %s, %v", got, err)
+	}
+}

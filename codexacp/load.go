@@ -115,6 +115,9 @@ func errorDetails(err error) string {
 func (a *agent) letGo(ctx context.Context, thread string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cancelGrace)
 	defer cancel()
+	if id := a.runningTurn(thread); id != "" { // resumed, a thread with an active goal works on
+		a.interruptTurn(ctx, thread, id)
+	}
 	if err := a.call(ctx, "thread/unsubscribe", appserver.ThreadID{ThreadID: thread}, nil); err != nil {
 		a.log.Debug("thread not unsubscribed", "thread", thread, "err", err)
 	}

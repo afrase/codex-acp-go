@@ -168,6 +168,19 @@ func (w *wireLog) spawn(s appserver.Spec) (appserver.Proc, error) {
 	return p, nil
 }
 
+// count is how many lines hold text.
+func (w *wireLog) count(text string) int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	n := 0
+	for _, line := range w.lines {
+		if strings.Contains(line, text) {
+			n++
+		}
+	}
+	return n
+}
+
 func (w *wireLog) save(t *testing.T) {
 	t.Helper()
 	dir := os.Getenv("CODEX_ACP_LIVE_LOGS")
@@ -468,6 +481,50 @@ func (l *lived) waitForm() {
 	l.t.Helper()
 	if !l.until(2*time.Minute, func(c *client) bool { return len(c.forms) > 0 }) {
 		l.t.Fatal("no form asked")
+	}
+}
+
+// TestLiveGoal: a cancel while Codex works on a goal by itself stops it,
+// and it stays stopped: after a later prompt, and loaded again.
+func TestLiveGoal(t *testing.T) {
+	l := liveStart(t)
+	sid := l.open("agent-full-access")
+	l.prompt(sid, `Set a goal with your create_goal tool, then end your turn: CALL create_goal {"objective":"Count to one thousand, one number each turn"}`)
+	turns := func() int { return l.wire.count(`"method":"turn/started"`) }
+	quiet := func(when string) {
+		t.Helper()
+		n := turns()
+		time.Sleep(3 * time.Second) // Codex starts a goal's next turn at once
+		if got := turns(); got != n {
+			t.Errorf("%s: Codex started %d turns by itself", when, got-n)
+		}
+	}
+	l.waitWire(`"method":"turn/started"`, turns()+1)
+	if err := l.conn.Cancel(t.Context(), &acp.CancelNotification{SessionID: acp.SessionID(sid)}); err != nil {
+		t.Fatal(err)
+	}
+	l.waitWire(`"status":"paused"`, 1)
+	quiet("after the cancel")
+	if resp := l.prompt(sid, "Reply with exactly: hi there"); resp.StopReason != acp.StopReasonEndTurn {
+		t.Errorf("a later prompt: %s", resp.StopReason)
+	}
+	quiet("after a later prompt")
+	if _, err := l.conn.CloseSession(t.Context(), &acp.CloseSessionRequest{SessionID: acp.SessionID(sid)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.conn.LoadSession(t.Context(), &acp.LoadSessionRequest{SessionID: acp.SessionID(sid), Cwd: l.repo, MCPServers: []acp.MCPServer{}}); err != nil {
+		t.Fatal(err)
+	}
+	quiet("loaded again")
+}
+
+// waitWire waits until n lines of the traffic hold text.
+func (l *lived) waitWire(text string, n int) {
+	l.t.Helper()
+	for deadline := time.Now().Add(3 * time.Minute); l.wire.count(text) < n; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			l.t.Fatalf("no %d lines with %s", n, text)
+		}
 	}
 }
 

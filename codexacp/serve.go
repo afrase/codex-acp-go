@@ -60,6 +60,10 @@ type agent struct {
 	// thread's id: the root session whose turn spawned it, or spawned
 	// the subagent that did.
 	children map[string]string
+	// turns is the turn each thread has running, by the thread's id:
+	// a prompt's, or one Codex started by itself (toward a goal), maybe
+	// before the thread's session was open here.
+	turns map[string]string
 }
 
 // Serve runs the agent on r and w, the client's streams, until the client
@@ -69,7 +73,7 @@ type agent struct {
 // first, an error saying so when the app-server exited on its own, and
 // otherwise what broke the connection.
 func Serve(ctx context.Context, r io.Reader, w io.Writer, cfg Config) error {
-	a := &agent{cfg: cfg, log: cfg.Log, grace: interruptGrace, sessions: map[string]*session{}, children: map[string]string{}}
+	a := &agent{cfg: cfg, log: cfg.Log, grace: interruptGrace, sessions: map[string]*session{}, children: map[string]string{}, turns: map[string]string{}}
 	if a.log == nil {
 		a.log = slog.New(slog.DiscardHandler)
 	}
@@ -290,6 +294,14 @@ func (r router) Notified(method string, params json.RawMessage) {
 	}
 	tid := r.thread(method, params)
 	r.a.mu.Lock()
+	switch method {
+	case "turn/started":
+		r.a.turns[tid] = turnID(params)
+	case "turn/completed":
+		if r.a.turns[tid] == turnID(params) {
+			delete(r.a.turns, tid)
+		}
+	}
 	s := r.a.sessions[tid]
 	root := r.a.rootOf(tid)
 	var all []*session
@@ -323,6 +335,13 @@ func (r router) Asked(ctx context.Context, method string, params json.RawMessage
 		return refusal(method), nil
 	}
 	return s.asked(ctx, method, params)
+}
+
+// runningTurn is the id of the turn thread has running, or "".
+func (a *agent) runningTurn(thread string) string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.turns[thread]
 }
 
 // rootOf is the open session a subagent's thread works for, or nil; a.mu

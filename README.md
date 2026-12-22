@@ -173,7 +173,7 @@ func main() {
 |---|---|
 | Sign-in | API key and ChatGPT, through ACP's `authenticate` (see [Signing in](#signing-in)). |
 | Sessions | New, load (replays the history), resume, fork (whole, or up to a message, with the JetBrains fork-at extension), list (by folder), delete (Codex archives the thread), close. |
-| Prompts | Text, images, resource links and embedded resources. Cancel (Codex interrupts the turn). A second prompt waits for the running turn. |
+| Prompts | Text, images, resource links and embedded resources. Cancel (Codex interrupts the turn, also one it runs by itself toward a goal, and pauses the goal). A second prompt waits for the running turn. |
 | Steering | A message sent during a turn joins it (`_session/steering`). With no turn running, it answers `promptRequired` when the client asks for that, or starts a turn. |
 | Modes | Read-only, Workspace access, Auto review (the default) and Full access, as codex-acp has them. |
 | Config options | Mode, collaboration mode (Default, Plan), model, and reasoning effort for a model that has levels. Under a model provider other than OpenAI, the models offered are the ones Codex lists for that provider (from a model catalog, or listed by the provider) when they include the one `config.toml` names, else that model alone. |

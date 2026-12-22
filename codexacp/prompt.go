@@ -317,7 +317,9 @@ func (s *session) completed(end appserver.Turn) {
 }
 
 // Cancel stops the session's prompts: the one running, and those from
-// before the cancel still setting up or waiting for it.
+// before the cancel still setting up or waiting for it. It also stops a
+// turn Codex runs by itself, toward the thread's goal, and pauses the
+// goal.
 func (a *agent) Cancel(ctx context.Context, n *acp.CancelNotification) error {
 	s, err := a.session(n.SessionID)
 	if err != nil {
@@ -332,7 +334,57 @@ func (a *agent) Cancel(ctx context.Context, n *acp.CancelNotification) error {
 	if t != nil {
 		s.interrupt(t)
 	}
+	go s.stopGoal() //nolint:contextcheck // Cancel doesn't wait on Codex: bound to the agent's life and the grace
 	return nil
+}
+
+// stopGoal interrupts the turn Codex runs by itself, if any, and pauses
+// the thread's goal, as Codex's own terminal UI does when the user
+// interrupts. A goal left active would start a turn of its own at the
+// thread's next prompt or resume, and at once when the cancel came
+// between two of its turns: that turn is interrupted once the goal is
+// paused.
+func (s *session) stopGoal() {
+	ctx, cancel := context.WithTimeout(s.a.ctx, s.a.grace)
+	defer cancel()
+	s.interruptOwn(ctx)
+	var read struct {
+		Goal *struct {
+			Status string `json:"status"`
+		} `json:"goal"`
+	}
+	if err := s.a.call(ctx, "thread/goal/get", appserver.ThreadID{ThreadID: s.id}, &read); err != nil {
+		s.a.log.Debug("goal not read", "session", s.id, "err", err) // a Codex without goals
+		return
+	}
+	if read.Goal == nil || read.Goal.Status != "active" {
+		return
+	}
+	if err := s.a.call(ctx, "thread/goal/set", map[string]any{"threadId": s.id, "status": "paused"}, nil); err != nil {
+		s.a.log.Warn("goal not paused", "session", s.id, "err", err)
+	}
+	s.interruptOwn(ctx)
+}
+
+// interruptOwn interrupts the thread's running turn when Codex started
+// it by itself: a prompt's is interrupt's to stop.
+func (s *session) interruptOwn(ctx context.Context) {
+	id := s.a.runningTurn(s.id)
+	if t := s.running(); id == "" || s.interrupted(id) || t != nil && (t.idIs("") || t.idIs(id)) {
+		return
+	}
+	s.markInterrupted(id)
+	s.a.interruptTurn(ctx, s.id, id)
+}
+
+// interruptTurn has Codex interrupt a thread's turn, and waits for its
+// answer, interruptGrace at most.
+func (a *agent) interruptTurn(ctx context.Context, thread, id string) {
+	ctx, cancel := context.WithTimeout(ctx, a.grace)
+	defer cancel()
+	if err := a.call(ctx, "turn/interrupt", appserver.TurnInterruptParams{ThreadID: thread, TurnID: id}, nil); err != nil {
+		a.log.Warn("turn not interrupted", "session", thread, "err", err)
+	}
 }
 
 // interrupt cancels t: its questions to the user are withdrawn (Codex is
@@ -350,12 +402,7 @@ func (s *session) interrupt(t *turn) {
 	t.mu.Unlock()
 	t.cancel()
 	if id != "" {
-		s.mu.Lock()
-		if s.stale == nil {
-			s.stale = map[string]bool{}
-		}
-		s.stale[id] = true
-		s.mu.Unlock()
+		s.markInterrupted(id)
 	}
 	t.lateOnce.Do(func() {
 		timer := time.AfterFunc(s.a.grace, func() { close(t.late) })
@@ -369,11 +416,7 @@ func (s *session) interrupt(t *turn) {
 	t.stop.Do(func() {
 		go func() {
 			defer close(t.stopped)
-			ctx, cancel := context.WithTimeout(s.a.ctx, s.a.grace)
-			defer cancel()
-			if err := s.a.call(ctx, "turn/interrupt", appserver.TurnInterruptParams{ThreadID: s.id, TurnID: id}, nil); err != nil {
-				s.a.log.Warn("turn not interrupted", "session", s.id, "err", err)
-			}
+			s.a.interruptTurn(s.a.ctx, s.id, id)
 		}()
 	})
 }
@@ -406,6 +449,17 @@ func (s *session) closeLocked() {
 func (s *session) wakeLocked() {
 	close(s.wake)
 	s.wake = make(chan struct{})
+}
+
+// markInterrupted notes the turn id as interrupted: nothing more of it is
+// asked.
+func (s *session) markInterrupted(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stale == nil {
+		s.stale = map[string]bool{}
+	}
+	s.stale[id] = true
 }
 
 // interrupted says the turn id was interrupted.
