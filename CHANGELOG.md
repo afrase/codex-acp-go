@@ -2,6 +2,14 @@
 
 All notable changes to this module. It follows [Semantic Versioning](https://semver.org); until 1.0, a minor version may change the API.
 
+## v0.4.2 (2026-12-22)
+
+No API change.
+
+- `codexacp`: a cancel stops a goal Codex works on by itself. With a goal set, Codex starts turn after turn once the prompt has ended, and a cancel interrupted only a prompt's turn, so Codex worked on. The turn it runs is now interrupted, and an active goal is paused, as Codex's own terminal UI does at Esc: left active, Codex would start on it again at the thread's next prompt or load. Closing a session interrupts such a turn too, before it unsubscribes, and leaves the goal as it is. There is no way yet to resume a paused goal from the client; `/goal resume` in Codex's terminal UI does.
+- `codexacp`: a load replays a prompt's image as an image content block, where it sent the text `[@image](data:image/png;base64,…)`. An image by its http URL is still replayed as a link.
+- `codexacp`: a subagent's approvals say what they allow, as its tool calls aren't shown. An edit's request has its diffs, where it had only the files' paths, and an MCP tool's has the call's title, its input and the server's message, where it had none of them.
+
 ## v0.4.1 (2026-12-17)
 
 No API change.
