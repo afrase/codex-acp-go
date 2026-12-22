@@ -19,7 +19,8 @@ func history() []map[string]any {
 		entry(map[string]any{"type": "userMessage", "id": "u_1", "clientId": nil, "content": []any{
 			map[string]any{"type": "text", "text": "Fix the\nbug", "text_elements": []any{}},
 			map[string]any{"type": "localImage", "path": "/w/proj/shot.png"},
-			map[string]any{"type": "image", "url": "https://x/y.png"}}}),
+			map[string]any{"type": "image", "url": "https://x/y.png"},
+			map[string]any{"type": "image", "url": "data:image/png;base64,AAA="}}}),
 		entry(map[string]any{"type": "reasoning", "id": "rs_1", "summary": []string{"Reading", "Fixing"}, "content": []string{}}),
 		entry(map[string]any{"type": "commandExecution", "id": "call_1", "command": "/bin/zsh -lc 'go test'", "cwd": "/w/proj", "processId": nil,
 			"source": "unifiedExecStartup", "status": "failed", "commandActions": []any{map[string]any{"type": "unknown", "command": "go test"}},
@@ -75,6 +76,7 @@ func TestLoadReplays(t *testing.T) {
 		`{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"Fix the\nbug"},"messageId":"u_1"}`,
 		`{"sessionUpdate":"user_message_chunk","content":{"type":"resource_link","name":"shot.png","uri":"file:///w/proj/shot.png"},"messageId":"u_1"}`,
 		`{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"[@image](https://x/y.png)"},"messageId":"u_1"}`,
+		`{"sessionUpdate":"user_message_chunk","content":{"type":"image","data":"AAA=","mimeType":"image/png"},"messageId":"u_1"}`,
 		`{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Reading"},"messageId":"rs_1"}`,
 		`{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Fixing"},"messageId":"rs_1"}`,
 		`{"sessionUpdate":"tool_call","toolCallId":"call_1","title":"go test","name":"exec_command","kind":"execute","status":"failed",`+
@@ -185,7 +187,7 @@ func TestLoadSkipsBadItems(t *testing.T) {
 		t.Fatal(err)
 	}
 	updates := strings.Split(h.updates(), "\n")
-	if len(updates) != 5 || !strings.Contains(updates[4], `"messageId":"msg_1"`) || strings.Contains(h.updates(), "call_bad") {
+	if len(updates) != 6 || !strings.Contains(updates[5], `"messageId":"msg_1"`) || strings.Contains(h.updates(), "call_bad") {
 		t.Errorf("updates\n%s", h.updates())
 	}
 	logs := h.logs.String()

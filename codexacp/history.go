@@ -70,12 +70,16 @@ func replay(it appserver.Item) []acp.SessionUpdate {
 }
 
 // inputBlock is a piece of the user's message as ACP content: text, an
-// image as a link to its URL, a file as a link to it, a skill by name.
+// image as itself when its URL holds it (promptInput's data: URL) and as
+// a link when it doesn't, a file as a link to it, a skill by name.
 func inputBlock(in appserver.UserInput) (acp.ContentBlock, bool) {
 	switch in.Type {
 	case "text":
 		return textBlock(in.Text), in.Text != ""
 	case "image":
+		if head, data, ok := strings.Cut(in.URL, ";base64,"); ok && strings.HasPrefix(head, "data:") {
+			return acp.ContentBlock{Type: "image", Image: &acp.ImageContent{MimeType: strings.TrimPrefix(head, "data:"), Data: data}}, true
+		}
 		return textBlock(link("image", in.URL)), true
 	case "localImage", "mention":
 		name := in.Name
