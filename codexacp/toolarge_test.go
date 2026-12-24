@@ -324,6 +324,9 @@ func TestListsModel(t *testing.T) {
 		{"fake-model", "fake-model-2", true},
 		{"fake-model", "bakery/fake-model-2", true},
 		{"fake-model-2", "fake-model", false},
+		{"fake-model", "eu.bakery/fake-model-2", false},
+		{"fake-model", "bakery/fake-model/2", false},
+		{"fake-model", "/fake-model", false},
 		{"other", "fake-model", false},
 		{"", "fake-model", false},
 	} {

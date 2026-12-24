@@ -10,7 +10,7 @@ import (
 	"maps"
 	"net/http"
 	"os"
-	"slices"
+	"regexp"
 	"strings"
 	"time"
 
@@ -292,11 +292,18 @@ func (a *agent) textOnlyModels(ctx context.Context, cwd, model string) (string, 
 }
 
 // listsModel says whether Codex takes the model it lists as slug for
-// model: one whose name starts so, after a provider's name if it has one.
+// model: one whose name starts so, after a provider's name if it has one
+// and no more.
 func listsModel(slug, model string) bool {
-	_, name, _ := strings.Cut(model, "/")
-	return slug != "" && slices.ContainsFunc([]string{model, name}, func(n string) bool { return strings.HasPrefix(n, slug) })
+	name := model
+	if m := providerModel.FindStringSubmatch(model); m != nil {
+		name = m[1]
+	}
+	return slug != "" && (strings.HasPrefix(model, slug) || strings.HasPrefix(name, slug))
 }
+
+// providerModel is a model named after its provider, as Codex reads one.
+var providerModel = regexp.MustCompile(`^[A-Za-z0-9_-]+/([^/]*)$`)
 
 // settled ends a compaction without images, if one runs, and waits until
 // the thread is open again as it was. A load calls it once it is noted in
