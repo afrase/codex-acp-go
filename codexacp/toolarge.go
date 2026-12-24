@@ -132,15 +132,9 @@ func (s *session) withoutImages(t *turn, st settings) (end appserver.Turn, close
 		return end, false, err, nil
 	}
 	defer func() { _ = os.Remove(catalog) }()
-	if s.pauseGoal(t.ctx) { // Codex would work on it as soon as the thread opens
+	goal := s.pauseGoal(t.ctx) // Codex would work on it as soon as the thread opens
+	if goal {
 		s.interruptOwn(t.ctx)
-		defer func() {
-			if t.ctx.Err() == nil && lost == nil {
-				if err := s.a.call(t.ctx, "thread/goal/set", map[string]any{"threadId": s.id, "status": "active"}, nil); err != nil {
-					s.a.log.Warn("the goal stays paused", "session", s.id, "err", err)
-				}
-			}
-		}()
 	}
 	// Should the thread not open again after, Codex drops it with these
 	// models once no one listens to it.
@@ -154,15 +148,22 @@ func (s *session) withoutImages(t *turn, st settings) (end appserver.Turn, close
 		}
 	}
 	if left {
-		_, lost = s.reopened(s.config)
+		if _, lost = s.reopened(s.config); lost != nil {
+			return end, closed, why, lost
+		}
 	}
-	return end, closed, why, lost
+	if goal && t.ctx.Err() == nil {
+		if err := s.a.call(t.ctx, "thread/goal/set", map[string]any{"threadId": s.id, "status": "active"}, nil); err != nil {
+			s.a.log.Warn("the goal stays paused", "session", s.id, "err", err)
+		}
+	}
+	return end, closed, why, nil
 }
 
 // quiet takes a thread's notifications while it is opened again: the
 // client hears none of them.
 type quiet struct {
-	ended   chan struct{} // a turn ended
+	turns   chan string   // the id of a turn that started, or "" for one that ended
 	dropped chan struct{} // Codex dropped the thread as it was loaded
 }
 
@@ -170,16 +171,52 @@ func (q *quiet) notified(method string, params json.RawMessage) {
 	var n struct {
 		Status threadStatus `json:"status"`
 	}
-	ch := q.ended
-	if method == "thread/status/changed" && json.Unmarshal(params, &n) == nil && n.Status.Type == "notLoaded" {
-		ch = q.dropped
-	} else if method != "turn/completed" {
+	id := ""
+	switch method {
+	case "thread/status/changed":
+		if json.Unmarshal(params, &n) == nil && n.Status.Type == "notLoaded" {
+			select {
+			case q.dropped <- struct{}{}:
+			default:
+			}
+		}
+		return
+	case "turn/started":
+		id = turnID(params)
+	case "turn/completed":
+	default:
 		return
 	}
 	select {
-	case ch <- struct{}{}:
+	case q.turns <- id:
 	default:
 	}
+}
+
+// wasDropped says whether Codex dropped the thread. It says so before it
+// answers thread/resume, so little is left to wait for once it has.
+func (q *quiet) wasDropped(answered bool) bool {
+	if answered {
+		select {
+		case <-q.dropped:
+			return true
+		case <-time.After(time.Second):
+		}
+	}
+	select {
+	case <-q.dropped:
+		return true
+	default:
+		return false
+	}
+}
+
+// hush has a quiet take the thread's notifications until heard is called.
+func (s *session) hush() (q *quiet, heard func()) {
+	set := func(q *quiet) { s.mu.Lock(); s.quiet = q; s.mu.Unlock() }
+	q = &quiet{turns: make(chan string, 8), dropped: make(chan struct{}, 1)}
+	set(q)
+	return q, func() { set(nil) }
 }
 
 // threadStatus is a thread's status as the app-server tells it.
@@ -187,62 +224,103 @@ type threadStatus struct {
 	Type string `json:"type"`
 }
 
-// reopened has Codex load the thread anew with config, and says whether
-// it left the thread as it was loaded, which it hasn't when it fails
-// before that. Codex reads a config only for a thread it loads. It
-// loads one anew that no one listens to, but only an idle one, and one
-// whose last turn failed isn't. Codex has no call for that: a compaction
-// interrupted as it starts, which sends no request, makes it so.
-func (s *session) reopened(config map[string]any) (left bool, err error) {
-	ctx, cancel := context.WithTimeout(s.a.ctx, reopenLimit)
-	defer cancel()
-	q := &quiet{ended: make(chan struct{}, 1), dropped: make(chan struct{}, 1)}
-	hush := func(q *quiet) { s.mu.Lock(); s.quiet = q; s.mu.Unlock() }
-	hush(q)
-	defer hush(nil)
+// status asks Codex for the thread's status.
+func (a *agent) status(ctx context.Context, thread string) (string, error) {
 	var read struct {
 		Thread struct {
 			Status threadStatus `json:"status"`
 		} `json:"thread"`
 	}
-	id := appserver.ThreadID{ThreadID: s.id}
-	for try := 0; ; try++ {
-		if err := s.a.call(ctx, "thread/read", id, &read); err != nil {
-			return false, err
-		}
-		if status := read.Thread.Status.Type; status == "idle" || status == "notLoaded" {
+	err := a.call(ctx, "thread/read", appserver.ThreadID{ThreadID: thread}, &read)
+	return read.Thread.Status.Type, err
+}
+
+// errKept says Codex kept a thread loaded as it was, and ignored the
+// config it was to open with.
+var errKept = errors.New("the thread wasn't loaded anew")
+
+// reopened has Codex load the thread anew with config, and tries again
+// when it kept the thread: it may just have started a turn of its own,
+// toward a goal. It says whether it left the thread as it was loaded,
+// which it hasn't when it fails before that.
+func (s *session) reopened(config map[string]any) (left bool, err error) {
+	for range 3 {
+		var gone bool
+		gone, err = s.loadedAnew(config)
+		if left = left || gone; !errors.Is(err, errKept) {
 			break
-		} else if try == 3 {
-			return false, fmt.Errorf("the thread stays %s", status)
-		}
-		if err := s.a.call(ctx, "thread/compact/start", id, nil); err != nil {
-			return false, err
-		}
-		if err := s.a.call(ctx, "turn/interrupt", appserver.TurnInterruptParams{ThreadID: s.id}, nil); err != nil { // the turn starting, whichever
-			return false, err
-		}
-		select {
-		case <-q.ended:
-		case <-ctx.Done():
-			return false, ctx.Err()
 		}
 	}
-	if err := s.a.call(ctx, "thread/unsubscribe", id, nil); err != nil {
+	return left, err
+}
+
+// loadedAnew is a try of reopened. Codex reads a config only for a thread
+// it loads. It loads one anew that no one listens to, but only an idle
+// one (see idle).
+func (s *session) loadedAnew(config map[string]any) (left bool, err error) {
+	ctx, cancel := context.WithTimeout(s.a.ctx, reopenLimit)
+	defer cancel()
+	q, heard := s.hush()
+	defer heard()
+	status, err := s.idle(ctx, q)
+	if err != nil {
+		return false, err
+	}
+	if err := s.a.call(ctx, "thread/unsubscribe", appserver.ThreadID{ThreadID: s.id}, nil); err != nil {
 		return true, err
 	}
-	if err := s.a.call(ctx, "thread/resume", appserver.ThreadResumeParams{ThreadID: s.id, Cwd: s.cwd, Config: config, ExcludeTurns: true}, nil); err != nil {
-		return true, err
+	err = s.a.call(ctx, "thread/resume", appserver.ThreadResumeParams{ThreadID: s.id, Cwd: s.cwd, Config: config, ExcludeTurns: true}, nil)
+	if status != "notLoaded" && !q.wasDropped(err == nil) {
+		return true, cmp.Or(err, errKept)
 	}
-	if read.Thread.Status.Type == "notLoaded" {
-		return true, nil
+	return true, err
+}
+
+// idle waits until the thread is idle, or not loaded, and says which. For
+// one whose last turn failed Codex has no call but another turn: a
+// compaction interrupted as soon as it has started. Interrupted before
+// that, it starts no turn, and the thread stays as it is.
+func (s *session) idle(ctx context.Context, q *quiet) (string, error) {
+	for try := 0; ; {
+		status, err := s.a.status(ctx, s.id)
+		if err != nil || status == "idle" || status == "notLoaded" {
+			return status, err
+		}
+		if status == "active" { // Codex's own turn, or one interrupted just now
+			if id := s.a.runningTurn(s.id); id != "" {
+				s.a.interruptTurn(ctx, s.id, id)
+			}
+			if err := pause(ctx); err != nil {
+				return status, err
+			}
+			continue
+		}
+		if try++; try > 5 {
+			return status, fmt.Errorf("the thread stays %s", status)
+		}
+		if err := s.a.call(ctx, "thread/compact/start", appserver.ThreadID{ThreadID: s.id}, nil); err != nil {
+			return status, err
+		}
+		for ended := false; !ended; {
+			select {
+			case id := <-q.turns:
+				if ended = id == ""; !ended {
+					s.a.interruptTurn(ctx, s.id, id)
+				}
+			case <-ctx.Done():
+				return status, ctx.Err()
+			}
+		}
 	}
-	select { // else Codex kept the thread loaded, and ignored config
-	case <-q.dropped:
-		return true, nil
-	case <-time.After(s.a.grace):
-		return true, errors.New("the thread wasn't loaded anew")
+}
+
+// pause waits a moment before Codex is asked again.
+func pause(ctx context.Context) error {
+	select {
+	case <-time.After(50 * time.Millisecond):
+		return nil
 	case <-ctx.Done():
-		return true, ctx.Err()
+		return ctx.Err()
 	}
 }
 

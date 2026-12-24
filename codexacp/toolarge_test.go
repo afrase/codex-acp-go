@@ -35,22 +35,21 @@ type stuck struct {
 	hold    string         // the phase that waits for release
 	release chan struct{}
 
-	started chan struct{} // the compaction of a failed thread runs
-
 	mu       sync.Mutex
 	status   string
 	failed   bool // the thread's turn before this one did
 	textOnly bool // open with the list of models
 	turns    int
 	goal     string
-	backFail bool // it doesn't open as it was
+	backFail string // what it isn't opened with as it was
+	kept     bool   // the first thread/resume finds a turn running
 	catalog  string
 	perm     os.FileMode
 	log      []string // what became of the thread, in order
 }
 
 func newStuck() *stuck {
-	k := &stuck{Fake: codex(), models: catalogJSON, status: "idle", reached: make(chan string, 16), release: make(chan struct{}), started: make(chan struct{}, 1),
+	k := &stuck{Fake: codex(), models: catalogJSON, status: "idle", reached: make(chan string, 16), release: make(chan struct{}),
 		fails: map[string]any{"message": tooLargeBody, "codexErrorInfo": "other"}}
 	k.On("thread/start", func(json.RawMessage) (any, error) {
 		opened := appservertest.Opened(appservertest.Thread("thr_1", "/w/proj"))
@@ -68,10 +67,15 @@ func newStuck() *stuck {
 	k.Then("thread/compact/start", func(json.RawMessage) { k.compact() })
 	k.On("turn/interrupt", appservertest.Reply(map[string]any{}))
 	k.Then("turn/interrupt", func(params json.RawMessage) {
-		if strings.Contains(string(params), `"turnId":""`) {
-			<-k.started // Codex takes it after the compaction asked for before
+		k.mu.Lock()
+		early := strings.Contains(string(params), `"turnId":""`)
+		k.mu.Unlock()
+		if !early {
+			k.end("interrupted", nil)
+			return
 		}
-		k.end("interrupted", nil)
+		k.set("systemError") // the compaction ends before it starts
+		k.Notify("turn/completed", map[string]any{"threadId": "thr_1", "turn": appservertest.TurnOf(k.turnNow(), "interrupted")})
 	})
 	k.On("thread/read", func(json.RawMessage) (any, error) {
 		k.mu.Lock()
@@ -106,6 +110,12 @@ func (k *stuck) note(s string) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	k.log = append(k.log, s)
+}
+
+func (k *stuck) set(status string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.status = status
 }
 
 func (k *stuck) story() string {
@@ -147,7 +157,6 @@ func (k *stuck) compact() {
 	k.item("item/started")
 	switch {
 	case failed: // until it is interrupted
-		k.started <- struct{}{}
 	case !textOnly:
 		k.phase("fails")
 		k.note("fails")
@@ -197,7 +206,9 @@ func (k *stuck) resume(params json.RawMessage) (any, error) {
 	k.phase(name)
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if k.status != "idle" && k.status != "notLoaded" {
+	if kept := k.kept; kept || k.status != "idle" && k.status != "notLoaded" {
+		k.kept = false
+		k.log = append(k.log, "joined")
 		return appservertest.Opened(appservertest.Thread("thr_1", "/w/proj")), nil // as it is loaded
 	}
 	k.Notify("thread/status/changed", map[string]any{"threadId": "thr_1", "status": map[string]any{"type": "notLoaded"}})
@@ -212,8 +223,8 @@ func (k *stuck) resume(params json.RawMessage) (any, error) {
 			return nil, err
 		}
 		k.catalog, k.perm = string(b), info.Mode().Perm()
-	} else if k.backFail {
-		return nil, &appserver.Error{Code: appserver.CodeInternal, Message: "the config doesn't load"}
+	} else if k.backFail != "" {
+		return nil, &appserver.Error{Code: appserver.CodeInternal, Message: k.backFail}
 	}
 	k.status, k.textOnly = "idle", textOnly
 	k.log = append(k.log, name)
@@ -271,6 +282,21 @@ func TestCompactTooLarge(t *testing.T) {
 	// Both compactions are the session's, in its model.
 	if got := methods(k.Fake, "thread/settings/update"); strings.Count(got, `"model":"fake-model-2"`) != 2 {
 		t.Errorf("settings\n%s", got)
+	}
+	k.usable(t, h, sid)
+}
+
+// A thread Codex keeps loaded, as it has just started a turn toward a
+// goal, is opened again once more.
+func TestCompactTooLargeKept(t *testing.T) {
+	k := newStuck()
+	k.kept = true
+	h, sid := k.session(t)
+	if resp := h.prompt(sid, "/compact"); resp.StopReason != acp.StopReasonEndTurn {
+		t.Errorf("stop %s", resp.StopReason)
+	}
+	if got, want := k.story(), strings.Replace(rescued, "unsubscribe", "unsubscribe, joined, unsubscribe", 1); got != want {
+		t.Errorf("the thread: %s", got)
 	}
 	k.usable(t, h, sid)
 }
@@ -391,7 +417,7 @@ func TestCompactTooLargeFails(t *testing.T) {
 // is closed, and no one listens to the thread, so that Codex drops it.
 func TestCompactTooLargeLost(t *testing.T) {
 	k := newStuck()
-	k.backFail = true
+	k.backFail = "the config doesn't load"
 	h, sid := k.session(t)
 	got := ended(t, h.ask(t.Context(), sid, textBlock("/compact")))
 	if words := codexWords(got.err); !strings.Contains(words, "load it again to go on") || !strings.Contains(words, "the config doesn't load") {
@@ -525,7 +551,7 @@ func TestCompactTooLargeAsItLoads(t *testing.T) {
 	if _, err := h.conn.ResumeSession(t.Context(), &acp.ResumeSessionRequest{SessionID: acp.SessionID(sid), Cwd: "/w/proj"}); err != nil {
 		t.Fatal(err)
 	}
-	if got := <-compact; codexWords(got.err) != "The bread doesn't fit the oven." || k.story() != "fails" {
+	if got := <-compact; codexWords(got.err) != "The bread doesn't fit the oven." || k.story() != "fails, joined" {
 		t.Errorf("prompt: %s; %s", got, k.story())
 	}
 }
