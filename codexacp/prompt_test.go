@@ -265,6 +265,8 @@ func TestFailedTurns(t *testing.T) {
 	other := failure(words, "other")
 	details := `{"codexErrorInfo":"other","details":"` + words + `"}`
 	tokens := map[string]int{"total": 150, "input": 120, "cached": 20, "output": 30, "reasoning": 5}
+	tooLarge := failure(`{"error":{"message":"The request is too large. Try a smaller loaf.","type":"invalid_request_error","code":"request_too_large"}}`, "other")
+	spent := failure(`{"error":{"message":"No flour left.","type":"insufficient_quota"}}`, "usageLimitExceeded")
 	limit := failure("You've hit your usage limit.", "usageLimitExceeded")
 	for _, c := range []struct {
 		name  string
@@ -283,6 +285,12 @@ func TestFailedTurns(t *testing.T) {
 		{"no reason", []note{ends("failed", nil)}, `{"details":"Codex ended the turn and gave no reason"}`, []string{titled}},
 		{"a service's JSON", []note{ends("failed", failure(`{"type":"error","status":503,"error":{"type":"server_error","message":"Overloaded"}}`, "other"))},
 			`{"codexErrorInfo":"other","details":"Overloaded"}`, []string{titled}},
+		{"an HTTP error's body", []note{errorNote("turn_1", false, tooLarge), ends("failed", tooLarge)},
+			`{"codexErrorInfo":"other","details":"The request is too large. Try a smaller loaf."}`, []string{titled}},
+		{"a spent limit's body", []note{errorNote("turn_1", false, spent), ends("failed", spent)},
+			`{"codexErrorInfo":"usageLimitExceeded","message":"No flour left."}`, []string{text("No flour left.")}},
+		{"another turn's body", []note{errorNote("turn_0", false, tooLarge), ends("completed", nil)}, "",
+			[]string{text("The request is too large. Try a smaller loaf."), titled}},
 		{"a spent limit", []note{errorNote("turn_1", false, limit), ends("failed", limit)},
 			`{"codexErrorInfo":"usageLimitExceeded","message":"You've hit your usage limit."}`, []string{text("You've hit your usage limit.")}},
 		{"another turn's", []note{errorNote("turn_0", false, failure("boom", "other")), ends("completed", nil)}, "", []string{text("boom"), titled}},
@@ -304,6 +312,38 @@ func TestFailedTurns(t *testing.T) {
 				t.Errorf("updates\n%s\nwant\n%s", got, want)
 			}
 		})
+	}
+}
+
+// Only a text that is exactly a service's JSON error reads as its message.
+func TestServiceMessage(t *testing.T) {
+	const body = `{"error": {"message": "Too large.", "type": "invalid_request_error", "param": null, "code": "request_too_large"}}`
+	for _, c := range []struct{ text, want string }{
+		{body, "Too large."},
+		{"\n" + body + "\n", "Too large."},
+		{`{"type":"error","status":400,"error":{"type":"invalid_request_error","message":"Too large."}}`, "Too large."},
+		{"Error running remote compact task: " + body, ""},
+		{body + " (retried)", ""},
+		{`{"error":{"message":"Too large.","type":"invalid_request_error"},"request_id":"req_1"}`, ""},
+		{`{"type":"error","error":{"type":"invalid_request_error","message":"Too large."}}`, ""},
+		{`{"type":"error","status":200,"error":{"type":"invalid_request_error","message":"Too large."}}`, ""},
+		{`{"error":{"message":"Too large."}}`, ""},
+		{`{"error":{"message":" ","type":"invalid_request_error"}}`, ""},
+		{`{"error":{"message":{"text":"Too large."},"type":"invalid_request_error"}}`, ""},
+		{`{"error":"Too large."}`, ""},
+		{`{"message":"Too large."}`, ""},
+		{`{"error":null}`, ""},
+		{"null", ""},
+		{"stream disconnected", ""},
+		{"", ""},
+	} {
+		want := c.want
+		if want == "" {
+			want = c.text
+		}
+		if got := serviceMessage(c.text); got != want {
+			t.Errorf("%s: %q, want %q", c.text, got, want)
+		}
 	}
 }
 

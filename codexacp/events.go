@@ -231,7 +231,7 @@ func (s *session) finalError(t *turn, n appserver.ErrorNotification) {
 		t.fail(&acp.Error{Code: acp.ErrorCodeAuthenticationRequired, Message: "Authentication required"})
 		return
 	case "usageLimitExceeded":
-		data := raw(map[string]any{"message": n.Error.Message, "codexErrorInfo": n.Error.CodexErrorInfo})
+		data := raw(map[string]any{"message": serviceMessage(n.Error.Message), "codexErrorInfo": n.Error.CodexErrorInfo})
 		t.fail(&acp.Error{Code: acp.ErrorCodeInternalError, Message: "Internal error", Data: data})
 	default:
 		if t.keepError(n) {
@@ -344,10 +344,15 @@ func textBlock(text string) acp.ContentBlock {
 // collapse is a title on one line.
 func collapse(title string) string { return strings.Join(strings.Fields(title), " ") }
 
-// serviceMessage is a provider's JSON error ({"type":"error","status":
-// 4xx|5xx,"error":{"type":…,"message":…}}) as its message, and any other
-// text as it is.
+// serviceMessage is a provider's JSON error as its message, and any other
+// text as it is: {"type":"error","status":4xx|5xx,"error":{"type":…,
+// "message":…}}, or the body of an HTTP error, which Codex passes on for
+// some statuses, {"error":{"type":…,"message":…}} and nothing beside it.
 func serviceMessage(text string) string {
+	var body map[string]json.RawMessage
+	if json.Unmarshal([]byte(text), &body) != nil {
+		return text
+	}
 	var v struct {
 		Type   string `json:"type"`
 		Status int    `json:"status"`
@@ -356,8 +361,10 @@ func serviceMessage(text string) string {
 			Message string `json:"message"`
 		} `json:"error"`
 	}
-	if json.Unmarshal([]byte(text), &v) != nil || v.Type != "error" || v.Status < 400 || v.Status > 599 || v.Error == nil ||
-		strings.TrimSpace(v.Error.Message) == "" || v.Error.Type == "" {
+	if json.Unmarshal([]byte(text), &v) != nil || v.Error == nil || strings.TrimSpace(v.Error.Message) == "" || v.Error.Type == "" {
+		return text
+	}
+	if len(body) > 1 && (v.Type != "error" || v.Status < 400 || v.Status > 599) {
 		return text
 	}
 	return v.Error.Message
