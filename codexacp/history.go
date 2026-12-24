@@ -62,7 +62,7 @@ func replay(it appserver.Item) []acp.SessionUpdate {
 		return []acp.SessionUpdate{call(acp.ToolCall{ToolCallID: acp.ToolCallID(it.ID), Title: searchTitle(it), Kind: "search", Status: "completed",
 			RawInput: raw(map[string]any{"query": it.Query, "action": orNull(it.Action)})})}
 	case "contextCompaction":
-		return []acp.SessionUpdate{call(acp.ToolCall{ToolCallID: acp.ToolCallID(it.ID), Title: "Compact conversation", Kind: "think", Status: "completed"})}
+		return []acp.SessionUpdate{call(acp.ToolCall{ToolCallID: acp.ToolCallID(it.ID), Title: compactTitle, Kind: "think", Status: "completed"})}
 	case "fileChange", "mcpToolCall", "dynamicToolCall", "collabAgentToolCall", "imageView":
 		return h.item(true, it)
 	}

@@ -26,6 +26,7 @@ type tools struct {
 	changes  map[string]appserver.Item
 	sources  map[string]string           // started commands' sources
 	mcp      map[string][]appserver.Item // running MCP calls by server, which an approval names
+	compacts string                      // the compaction running, by its item's id
 }
 
 func newTools() *tools {
@@ -70,14 +71,26 @@ func (t *tools) summaryPart(id string) bool {
 	return t.thoughts[id] == summaryText
 }
 
-// turnEnded forgets what only a turn's permission requests need.
-func (t *tools) turnEnded() {
+// turnEnded forgets what only a turn's permission requests need, and
+// gives the end of a compaction the turn left running: Codex ends the
+// item of one that worked, and says no more of one that was interrupted
+// or failed.
+func (t *tools) turnEnded() []acp.SessionUpdate {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	clear(t.changes)
 	clear(t.sources)
 	clear(t.mcp)
+	if t.compacts == "" {
+		return nil
+	}
+	id := t.compacts
+	t.compacts = ""
+	return []acp.SessionUpdate{callUpdate(acp.ToolCallUpdate{ToolCallID: acp.ToolCallID(id), Title: compactTitle, Status: "failed"})}
 }
+
+// compactTitle is the title of a compaction's call.
+const compactTitle = "Compact conversation"
 
 // pendingMCP takes the call an MCP tool approval of server is about: the
 // one call of that server running, or one with no id when there are none
@@ -214,9 +227,11 @@ func (t *tools) other(started bool, it appserver.Item) []acp.SessionUpdate {
 			Locations: []acp.ToolCallLocation{{Path: it.Path}}, RawInput: raw(map[string]any{"path": it.Path})})}
 	case "contextCompaction":
 		if started {
-			return []acp.SessionUpdate{call(acp.ToolCall{ToolCallID: acp.ToolCallID(it.ID), Title: "Compact conversation", Kind: "think", Status: "in_progress"})}
+			t.compacts = it.ID
+			return []acp.SessionUpdate{call(acp.ToolCall{ToolCallID: acp.ToolCallID(it.ID), Title: compactTitle, Kind: "think", Status: "in_progress"})}
 		}
-		return []acp.SessionUpdate{callUpdate(acp.ToolCallUpdate{ToolCallID: acp.ToolCallID(it.ID), Title: "Compact conversation", Status: "completed"})}
+		t.compacts = ""
+		return []acp.SessionUpdate{callUpdate(acp.ToolCallUpdate{ToolCallID: acp.ToolCallID(it.ID), Title: compactTitle, Status: "completed"})}
 	case "collabAgentToolCall":
 		input := raw(map[string]any{"prompt": it.Prompt, "senderThreadId": it.SenderThreadID, "receiverThreadIds": it.ReceiverThreadIDs,
 			"agentsStates": it.AgentsStates, "model": it.Model, "reasoningEffort": it.ReasoningEffort, "status": it.Status})

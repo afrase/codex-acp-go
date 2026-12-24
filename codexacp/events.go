@@ -27,7 +27,9 @@ func (s *session) notified(method string, params json.RawMessage) {
 			n.Turn = appserver.Turn{ID: id}
 		}
 		if method == "turn/completed" {
-			s.tools.turnEnded()
+			for _, u := range s.tools.turnEnded() {
+				s.update(u)
+			}
 			s.completed(n.Turn)
 		} else if t := s.running(); t != nil {
 			s.started(t, n.Turn.ID)

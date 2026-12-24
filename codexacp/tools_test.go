@@ -3,6 +3,8 @@ package codexacp
 import (
 	"strings"
 	"testing"
+
+	acp "github.com/afrase/acp-go/unstable"
 )
 
 // runTurn has the fake's turn send notes, prompts, and gives the updates.
@@ -94,6 +96,26 @@ func TestFileChange(t *testing.T) {
 			`{"type":"diff","path":"/w/proj/b.txt","oldText":"one\ntwo\n","newText":"one\nTWO\n","_meta":{"kind":"update"}},`+
 			`{"type":"diff","path":"/w/proj/b.txt","oldText":"x","newText":"y","_meta":{"kind":"update"}}]}`,
 		`{"sessionUpdate":"tool_call_update","toolCallId":"call_2","status":"completed"}`)
+}
+
+// A compaction its turn leaves running, as Codex leaves one that was
+// interrupted or failed, ends failed with the turn; one that ended stays
+// as it ended.
+func TestCompactionCutShort(t *testing.T) {
+	f := codex()
+	f.Turn("turn_1", "interrupted", itemNote("item/started", map[string]any{"type": "contextCompaction", "id": "cc_1"}))
+	h := initialized(t, f)
+	sid := h.session()
+	if resp := h.prompt(sid, "go"); resp.StopReason != acp.StopReasonCancelled {
+		t.Errorf("stop %s", resp.StopReason)
+	}
+	f.Turn("turn_2", "interrupted")
+	h.prompt(sid, "go")
+	want := `{"sessionUpdate":"tool_call","toolCallId":"cc_1","title":"Compact conversation","kind":"think","status":"in_progress"}` + "\n" +
+		`{"sessionUpdate":"tool_call_update","toolCallId":"cc_1","status":"failed","title":"Compact conversation"}`
+	if got := h.updates(); got != want {
+		t.Errorf("updates\n%s\nwant\n%s", got, want)
+	}
 }
 
 // MCP calls, web searches, image views and compactions are calls as
