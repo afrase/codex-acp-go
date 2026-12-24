@@ -46,6 +46,9 @@ func (s *session) notified(method string, params json.RawMessage) {
 			return
 		}
 		s.a.discover(s.id, s.id, it)
+		if t := s.running(); t != nil && t.compacts {
+			t.compactItem(n.TurnID, it.Type)
+		}
 		if method == "item/started" && it.Type != "userMessage" && it.Type != "contextCompaction" {
 			s.modelOutput()
 		}
@@ -230,8 +233,9 @@ func (s *session) turnError(params json.RawMessage) {
 // The prompt's own fails the prompt, which alone has Codex's words
 // (failedTurn), but for a spent limit's, which are also agent text, as
 // codex-acp has them. Another turn's is agent text; one that comes before
-// t's id is known waits for it (started), but for the one Codex refuses a
-// compaction with, which ends it.
+// t's id is known waits for it (started). A compaction ends with the one
+// Codex refuses it with, and another turn's needs no wait: Codex said that
+// turn runs.
 func (s *session) finalError(t *turn, n appserver.ErrorNotification) {
 	if s.refused(t, n.TurnID) {
 		t.end(appserver.Turn{Status: "failed", Error: &n.Error})
@@ -261,6 +265,9 @@ func (t *turn) keepError(n appserver.ErrorNotification) bool {
 	case n.TurnID:
 		t.codexErr = &n.Error
 	case "":
+		if t.compacts {
+			return false
+		}
 		t.earlyErrs = append(t.earlyErrs, n)
 	default:
 		return false

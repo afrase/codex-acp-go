@@ -640,3 +640,33 @@ func TestLiveCompact(t *testing.T) {
 	compact(string(fork.SessionID))
 	l.prompt(string(fork.SessionID), "Reply with exactly: done")
 }
+
+// TestLiveCompactAheadOfAGoal: a "/compact" waiting for a prompt that set
+// a goal ends with the compaction, though Codex starts the goal's next
+// turn first and interrupts it to compact, and the prompt after it runs.
+func TestLiveCompactAheadOfAGoal(t *testing.T) {
+	l := liveStart(t)
+	sid := l.open("agent-full-access")
+	goal := l.ask(t.Context(), sid, textBlock(`Set a goal with your create_goal tool, then end your turn: CALL create_goal {"objective":"Bake ten loaves, one each turn"}`))
+	l.waitWire(`"method":"turn/started"`, 1)
+	compact := l.ask(t.Context(), sid, textBlock("/compact"))
+	l.waitSent("session/prompt", 2)
+	rolls := l.ask(t.Context(), sid, textBlock("Bake rolls: reply with exactly: Rolls baked."))
+	for _, p := range []struct {
+		name string
+		done <-chan answer
+	}{{"goal", goal}, {"compact", compact}, {"rolls", rolls}} {
+		select {
+		case a := <-p.done:
+			l.wire.line("= " + p.name + " " + a.String())
+			if a.String() != "end_turn" {
+				t.Errorf("%s: %s", p.name, a)
+			}
+		case <-time.After(3 * time.Minute):
+			t.Fatalf("%s: the prompt didn't end", p.name)
+		}
+	}
+	if got := l.updates(); strings.Count(got, `"title":"Compact conversation"`) != 2 || strings.Contains(got, `"failed"`) {
+		t.Errorf("the compaction shows\n%s", got)
+	}
+}

@@ -24,15 +24,16 @@ type turn struct {
 	cancel context.CancelFunc
 	gone   chan struct{} // closed when the session closes or the agent stops
 	once   sync.Once
-	known  chan struct{} // closed once Codex says the turn's id
+	known  chan struct{} // closed once Codex says the turn's id; a compaction's never is (see compaction)
 	done   chan struct{} // closed when the prompt returns
-	// stop sends turn/interrupt once, on a goroutine of its own: Cancel
+	// interrupt sends turn/interrupt once, on a goroutine of its own: Cancel
 	// runs on the goroutine reading the client, which must never wait on
 	// Codex. stopped is closed once Codex has answered it, or
 	// interruptGrace after it was sent, for a caller whose next call must
-	// come after it.
-	stop    sync.Once
-	stopped chan struct{}
+	// come after it. A compaction interrupts each turn that may be its own,
+	// and never closes stopped: such a caller waits for its end.
+	stopping string // the id last interrupted, under mu
+	stopped  chan struct{}
 	// compacts says the turn is a compaction (startCompaction): its id
 	// comes only with turn/started, and Codex takes no steered message in.
 	compacts bool
@@ -51,6 +52,7 @@ type turn struct {
 	codexErr  *appserver.TurnError          // any other error Codex ended the turn with
 	earlyErrs []appserver.ErrorNotification // errors that ended a turn, before the id was known
 	usage     tokens
+	compaction
 }
 
 // Prompt runs a turn: the prompt as Codex input, in the session's mode,
@@ -117,6 +119,7 @@ func (a *agent) prompt(ctx context.Context, seq uint64, req *acp.PromptRequest) 
 		if t.lateStop != nil {
 			t.lateStop.Stop()
 		}
+		t.unhold()
 		t.mu.Unlock()
 		close(t.done)
 		s.mu.Lock()
@@ -172,8 +175,9 @@ func (a *agent) prompt(ctx context.Context, seq uint64, req *acp.PromptRequest) 
 
 // withdraw interrupts the turn of a prompt the client withdrew, and waits
 // until Codex has answered, interruptGrace at most: the next prompt's
-// turn/start comes after it. A compaction's turn is waited for too, as
-// nothing but its turn/started, read while the prompt runs, gives its id.
+// turn/start comes after it. A compaction is waited for until it has
+// ended, as nothing but the notices read while the prompt runs says which
+// turn is its own, and Codex takes no prompt until then.
 func (s *session) withdraw(ctx context.Context, t *turn) {
 	s.interrupt(t)
 	if s.a.client.Err() != nil { // the client is gone, and Codex goes with it
@@ -181,11 +185,11 @@ func (s *session) withdraw(ctx context.Context, t *turn) {
 	}
 	if t.compacts {
 		select {
-		case <-t.known:
-		case <-t.ended: // never started
+		case <-t.ended:
 		case <-t.gone:
 		case <-t.late:
 		}
+		return
 	}
 	t.interruptSent(context.WithoutCancel(ctx)) // bounded by the grace
 }
@@ -323,6 +327,10 @@ func (s *session) promptTitle(prompt []acp.ContentBlock) {
 // takes the errors that came before it, and ends the turn if Codex said it
 // ended first; a turn cancelled before its id was known is interrupted now.
 func (s *session) started(t *turn, id string) {
+	if t.compacts {
+		s.compactStarted(t, id)
+		return
+	}
 	t.mu.Lock()
 	if t.id != "" || id == "" {
 		t.mu.Unlock()
@@ -354,6 +362,10 @@ func (s *session) completed(end appserver.Turn) {
 	t := s.turn
 	s.mu.Unlock()
 	if t == nil {
+		return
+	}
+	if t.compacts {
+		s.compactCompleted(t, end)
 		return
 	}
 	t.mu.Lock()
@@ -449,6 +461,8 @@ func (s *session) interrupt(t *turn) {
 	t.mu.Lock()
 	t.cancelled = true
 	id := t.id
+	send := id != "" && id != t.stopping
+	t.stopping = id
 	t.mu.Unlock()
 	t.cancel()
 	if id != "" {
@@ -460,15 +474,15 @@ func (s *session) interrupt(t *turn) {
 		t.lateStop = timer
 		t.mu.Unlock()
 	})
-	if id == "" {
+	if !send {
 		return
 	}
-	t.stop.Do(func() {
-		go func() {
-			defer close(t.stopped)
-			s.a.interruptTurn(s.a.ctx, s.id, id)
-		}()
-	})
+	go func() {
+		s.a.interruptTurn(s.a.ctx, s.id, id)
+		if !t.compacts {
+			close(t.stopped)
+		}
+	}()
 }
 
 // interruptSent waits until Codex has answered t's turn/interrupt, or

@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/afrase/acp-go/steering"
 	acp "github.com/afrase/acp-go/unstable"
@@ -69,7 +71,7 @@ func (a answer) String() string {
 
 // ask prompts sid with blocks, or with text, and gives the answer once it
 // ends.
-func (h *harness) ask(ctx context.Context, sid string, blocks ...acp.ContentBlock) <-chan answer {
+func (h *harness) ask(ctx context.Context, sid string, blocks ...acp.ContentBlock) chan answer {
 	done := make(chan answer, 1)
 	go func() {
 		resp, err := h.conn.Prompt(ctx, &acp.PromptRequest{SessionID: acp.SessionID(sid), Prompt: blocks})
@@ -314,6 +316,7 @@ func TestCompactCancel(t *testing.T) {
 		}
 	})
 	t.Run("before its turn", func(t *testing.T) {
+		settleAfter(t, 50*time.Millisecond) // the fake may end the turn before it sends the item
 		release := make(chan struct{})
 		f := compactCodex(func(f *appservertest.Fake) { <-release; compacting(f) })
 		interrupts(f)
@@ -361,6 +364,7 @@ func TestCompactCancel(t *testing.T) {
 // closed.
 func startsLate(t *testing.T, log *logBuffer) (h *harness, sid string, release chan struct{}) {
 	t.Helper()
+	settleAfter(t, 50*time.Millisecond) // the fake may end the turn before it sends the item
 	release = make(chan struct{})
 	f := compactCodex(func(f *appservertest.Fake) { <-release; compacting(f) })
 	interrupts(f)
@@ -515,4 +519,168 @@ func TestCompactDuringAGoalsTurn(t *testing.T) {
 		t.Errorf("stop %s", resp.StopReason)
 	}
 	check(t, h.updates(), `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"boom\n\n"}}`, compactStarted, compactDone)
+}
+
+// settleAfter has a turn's end that may not be the compaction's stand
+// after d, for the test.
+func settleAfter(t *testing.T, d time.Duration) {
+	t.Helper()
+	old := compactSettle
+	compactSettle = d
+	t.Cleanup(func() { compactSettle = old })
+}
+
+// goalNext starts the goal's next turn, turn_0, after the compaction was
+// asked for, as Codex does when the prompt before has just ended.
+func goalNext(f *appservertest.Fake) { turnNote(f, "turn/started", "turn_0", "inProgress") }
+
+// goalItem starts an item of the goal's turn.
+func goalItem(f *appservertest.Fake, item map[string]any) {
+	f.Notify("item/started", map[string]any{"threadId": "thr_1", "turnId": "turn_0", "item": item})
+}
+
+// A turn Codex starts toward a goal between the request and the
+// compaction isn't the compaction: the prompt goes on to the compaction's
+// end, and the prompt after it waits for that.
+func TestCompactAfterAGoalsTurn(t *testing.T) {
+	fails := func(f *appservertest.Fake) {
+		e := map[string]any{"message": "The oven is cold.", "codexErrorInfo": "other"}
+		f.Notify("error", map[string]any{"threadId": "thr_1", "turnId": "turn_0", "willRetry": false, "error": e})
+		turn := appservertest.TurnOf("turn_0", "failed")
+		turn["error"] = e
+		f.Notify("turn/completed", map[string]any{"threadId": "thr_1", "turn": turn})
+	}
+	stopped := func(f *appservertest.Fake) { turnNote(f, "turn/completed", "turn_0", "interrupted") }
+	const words = `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"The oven is cold.\n\n"}}`
+	auto := map[string]any{"type": "contextCompaction", "id": "cc_0"}
+	other := func(s string) string { return strings.ReplaceAll(s, "cc_1", "cc_0") }
+	settleAfter(t, time.Hour) // the compaction comes: no wait runs out
+	for _, c := range []struct {
+		name    string
+		goal    func(*appservertest.Fake)
+		updates []string
+	}{
+		{"interrupted", stopped, []string{compactStarted, compactDone}},
+		{"ended", func(f *appservertest.Fake) { turnNote(f, "turn/completed", "turn_0", "completed") }, []string{compactStarted, compactDone}},
+		{"failed", fails, []string{compactStarted, compactDone, words}},
+		{"interrupted as it compacts by itself", func(f *appservertest.Fake) { goalItem(f, auto); stopped(f) },
+			[]string{other(compactStarted), other(compactFailed), compactStarted, compactDone}},
+		{"ended once it had compacted by itself", func(f *appservertest.Fake) {
+			goalItem(f, auto)
+			f.Notify("item/completed", map[string]any{"threadId": "thr_1", "turnId": "turn_0", "item": auto})
+			goalItem(f, map[string]any{"type": "agentMessage", "id": "m_1", "text": ""})
+			turnNote(f, "turn/completed", "turn_0", "completed")
+		}, []string{other(compactStarted), other(compactDone), compactStarted, compactDone}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			release := make(chan struct{})
+			f := compactCodex(func(f *appservertest.Fake) { goalNext(f); c.goal(f); compacting(f); <-release; compacted(f) })
+			f.Turn("turn_2", "completed")
+			var log logBuffer
+			h := initialized(t, f, debugLog(&log))
+			sid := h.session()
+			first := h.ask(t.Context(), sid, textBlock("/compact"))
+			if _, err := f.Await(bounded(t), "thread/compact/start", 0); err != nil {
+				t.Fatal(err)
+			}
+			second := h.ask(t.Context(), sid, textBlock("Bake bread"))
+			waitLog(t, &log, "a prompt waits for the turn before it")
+			if !h.until(5*time.Second, func(cl *client) bool { return slices.Contains(cl.updates, compactStarted) }) {
+				t.Errorf("no compaction:\n%s", h.updates())
+			}
+			select {
+			case a := <-first:
+				t.Errorf("the prompt ended %s before the compaction", a)
+				first <- a
+			default:
+			}
+			if got := methods(f, "turn/start"); got != "" {
+				t.Errorf("during the compaction, Codex heard\n%s", got)
+			}
+			close(release)
+			for _, done := range []<-chan answer{first, second} {
+				if got := ended(t, done); got.String() != "end_turn" {
+					t.Errorf("prompt: %s", got)
+				}
+			}
+			check(t, h.updates(), append(c.updates, `{"sessionUpdate":"session_info_update","title":"Bake bread"}`)...)
+		})
+	}
+}
+
+// A cancel during the goal's turn reaches the compaction Codex starts
+// after it all the same.
+func TestCancelCompactAfterAGoalsTurn(t *testing.T) {
+	f := compactCodex(goalNext)
+	f.Then("turn/interrupt", func(params json.RawMessage) {
+		if strings.Contains(string(params), "turn_0") {
+			turnNote(f, "turn/completed", "turn_0", "interrupted")
+			turnNote(f, "turn/started", "turn_1", "inProgress")
+		} else {
+			turnNote(f, "turn/completed", "turn_1", "interrupted")
+		}
+	})
+	settleAfter(t, 50*time.Millisecond) // no item: Codex was stopped before it
+	h := initialized(t, f)
+	sid := h.session()
+	done := h.ask(t.Context(), sid, textBlock("/compact"))
+	if _, err := f.Await(bounded(t), "thread/compact/start", 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.conn.Cancel(t.Context(), &acp.CancelNotification{SessionID: acp.SessionID(sid)}); err != nil {
+		t.Fatal(err)
+	}
+	if got := ended(t, done); got.String() != "cancelled" {
+		t.Errorf("prompt: %s", got)
+	}
+	want := strings.ReplaceAll(interruptTurn1, "turn_1", "turn_0") + "\n" + interruptTurn1
+	if got := methods(f, "turn/interrupt"); got != want {
+		t.Errorf("calls\n%s\nwant\n%s", got, want)
+	}
+}
+
+// A compaction that ends before its item, as a hook of the user's stops
+// it, ends the prompt, whether or not Codex then goes on with a goal; one
+// Codex refuses after the goal's turn started fails it.
+func TestCompactWithoutItsItem(t *testing.T) {
+	stopped := func(f *appservertest.Fake) {
+		turnNote(f, "turn/started", "turn_1", "inProgress")
+		turnNote(f, "turn/completed", "turn_1", "interrupted")
+	}
+	const refusal = "Cannot start /compact. No bakery is open."
+	for _, c := range []struct {
+		name   string
+		settle time.Duration
+		then   func(*appservertest.Fake)
+		want   string
+	}{
+		{"nothing after", 50 * time.Millisecond, stopped, "cancelled"},
+		{"a goal's turn after", time.Hour, func(f *appservertest.Fake) {
+			stopped(f)
+			goalNext(f) // and it doesn't end
+			goalItem(f, map[string]any{"type": "agentMessage", "id": "m_1", "text": ""})
+		}, "cancelled"},
+		{"refused with a warning", time.Hour, func(f *appservertest.Fake) {
+			goalNext(f)
+			f.Notify("warning", map[string]any{"threadId": "thr_1", "message": refusal})
+		}, refusal},
+		{"refused with an error", time.Hour, func(f *appservertest.Fake) {
+			goalNext(f)
+			turnNote(f, "turn/completed", "turn_0", "interrupted")
+			f.Notify("error", map[string]any{"threadId": "thr_1", "turnId": "turn_1", "willRetry": false, "error": map[string]any{"message": refusal, "codexErrorInfo": "badRequest"}})
+		}, refusal},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			settleAfter(t, c.settle)
+			h := initialized(t, compactCodex(c.then))
+			got := ended(t, h.ask(t.Context(), h.session(), textBlock("/compact")))
+			words := got.String()
+			if got.err != nil {
+				words = codexWords(got.err)
+			}
+			if words != c.want {
+				t.Errorf("prompt: %s, want %s", got, c.want)
+			}
+		})
+	}
 }

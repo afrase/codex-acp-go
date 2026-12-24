@@ -188,10 +188,9 @@ func (a *agent) closeSession(ctx context.Context, s *session) error {
 	s.mu.Lock()
 	s.closeLocked() // a prompt waiting starts no turn
 	s.mu.Unlock()
-	if t := s.running(); t != nil && t.compacts { // its id comes with turn/started, which only an open session hears
+	if t := s.running(); t != nil && t.compacts { // which turn is its own, only an open session hears
 		s.interrupt(t)
 		select {
-		case <-t.known:
 		case <-t.done:
 		case <-ctx.Done():
 		case <-a.ctx.Done():

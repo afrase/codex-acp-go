@@ -47,6 +47,7 @@ type agent struct {
 	client *acp.ClientConn
 	ctx    context.Context //nolint:containedctx // ends with the client's connection
 	grace  time.Duration   // interruptGrace, as Serve began
+	settle time.Duration   // compactSettle, as Serve began
 
 	mu       sync.Mutex
 	server   *appserver.Conn
@@ -76,7 +77,7 @@ type agent struct {
 // first, an error saying so when the app-server exited on its own, and
 // otherwise what broke the connection.
 func Serve(ctx context.Context, r io.Reader, w io.Writer, cfg Config) error {
-	a := &agent{cfg: cfg, log: cfg.Log, grace: interruptGrace, sessions: map[string]*session{}, children: map[string]string{}, turns: map[string]string{}, early: map[string]json.RawMessage{}}
+	a := &agent{cfg: cfg, log: cfg.Log, grace: interruptGrace, settle: compactSettle, sessions: map[string]*session{}, children: map[string]string{}, turns: map[string]string{}, early: map[string]json.RawMessage{}}
 	if a.log == nil {
 		a.log = slog.New(slog.DiscardHandler)
 	}
