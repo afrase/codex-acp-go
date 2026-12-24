@@ -1,6 +1,7 @@
 package codexacp
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,7 +22,7 @@ import (
 type Config struct {
 	CodexPath string            // "" = codex, looked up on PATH
 	Env       []string          // codex's environment; nil = this process's
-	Spawn     appserver.Spawner // nil = appserver.Exec
+	Spawn     appserver.Spawner // nil = appserver.Exec; runs the app-server, and "codex debug models" (see Commands)
 	Log       *slog.Logger      // nil = no log; the agent never logs a prompt or a token
 	// OpenURL opens a page in the user's browser: ChatGPT's sign-in page,
 	// when the client asks to sign in that way. nil = the system's
@@ -139,15 +140,7 @@ func (a *agent) startServer(ctx context.Context, info *acp.Implementation) error
 	if a.server != nil {
 		return nil
 	}
-	spawn := a.cfg.Spawn
-	if spawn == nil {
-		spawn = appserver.Exec
-	}
-	path := a.cfg.CodexPath
-	if path == "" {
-		path = "codex"
-	}
-	proc, err := spawn(appserver.Spec{Path: path, Args: []string{"app-server"}, Env: a.cfg.Env})
+	proc, err := a.spawn("", "app-server")
 	if err != nil {
 		return fmt.Errorf("start codex app-server: %w", err)
 	}
@@ -195,6 +188,15 @@ func (a *agent) startServer(ctx context.Context, info *acp.Implementation) error
 		_ = a.client.Close()
 	}()
 	return nil
+}
+
+// spawn starts codex with args in dir ("": this process's folder).
+func (a *agent) spawn(dir string, args ...string) (appserver.Proc, error) {
+	spawn := a.cfg.Spawn
+	if spawn == nil {
+		spawn = appserver.Exec
+	}
+	return spawn(appserver.Spec{Path: cmp.Or(a.cfg.CodexPath, "codex"), Args: args, Dir: dir, Env: a.cfg.Env})
 }
 
 // call calls the app-server; its error is the client's.

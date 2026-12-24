@@ -138,18 +138,12 @@ func (a *agent) prompt(ctx context.Context, seq uint64, req *acp.PromptRequest) 
 		return nil, err
 	}
 
-	var end appserver.Turn
-	closed := false
-	select {
-	case end = <-t.ended:
-	case <-ctx.Done():
-		s.withdraw(ctx, t)
-		return nil, ctx.Err()
-	case <-t.gone: // closed mid-turn (interrupted first): cancelled, as codex-acp ends it
-		closed = true
-	case <-t.late:
-		a.log.Warn("an interrupted turn didn't end: the prompt ends cancelled", "session", s.id, "after", a.grace)
-		closed = true
+	end, closed, err := s.turnEnd(ctx, t)
+	if err == nil && t.goingOn() {
+		end, closed, err = s.compactAgain(ctx, t, st, end)
+	}
+	if err != nil {
+		return nil, err
 	}
 	t.mu.Lock()
 	cancelled, failure, usage := t.cancelled, t.failure, t.usage.used()
@@ -171,6 +165,24 @@ func (a *agent) prompt(ctx context.Context, seq uint64, req *acp.PromptRequest) 
 		return nil, failedTurn(codexErr, usage)
 	}
 	return &acp.PromptResponse{StopReason: acp.StopReasonEndTurn, Usage: usage}, nil
+}
+
+// turnEnd waits for t's end, and gives how Codex ended it; closed says it
+// ended without: the session closed, or Codex took too long to interrupt
+// it.
+func (s *session) turnEnd(ctx context.Context, t *turn) (end appserver.Turn, closed bool, err error) {
+	select {
+	case end = <-t.ended:
+	case <-ctx.Done():
+		s.withdraw(ctx, t)
+		return end, false, ctx.Err()
+	case <-t.gone: // closed mid-turn (interrupted first): cancelled, as codex-acp ends it
+		closed = true
+	case <-t.late:
+		s.a.log.Warn("an interrupted turn didn't end: the prompt ends cancelled", "session", s.id, "after", s.a.grace)
+		closed = true
+	}
+	return end, closed, nil
 }
 
 // withdraw interrupts the turn of a prompt the client withdrew, and waits
@@ -410,6 +422,13 @@ func (s *session) stopGoal() {
 	ctx, cancel := context.WithTimeout(s.a.ctx, s.a.grace)
 	defer cancel()
 	s.interruptOwn(ctx)
+	if s.pauseGoal(ctx) {
+		s.interruptOwn(ctx)
+	}
+}
+
+// pauseGoal pauses the thread's goal, and says whether it was active.
+func (s *session) pauseGoal(ctx context.Context) bool {
 	var read struct {
 		Goal *struct {
 			Status string `json:"status"`
@@ -417,15 +436,15 @@ func (s *session) stopGoal() {
 	}
 	if err := s.a.call(ctx, "thread/goal/get", appserver.ThreadID{ThreadID: s.id}, &read); err != nil {
 		s.a.log.Debug("goal not read", "session", s.id, "err", err) // a Codex without goals
-		return
+		return false
 	}
 	if read.Goal == nil || read.Goal.Status != "active" {
-		return
+		return false
 	}
 	if err := s.a.call(ctx, "thread/goal/set", map[string]any{"threadId": s.id, "status": "paused"}, nil); err != nil {
 		s.a.log.Warn("goal not paused", "session", s.id, "err", err)
 	}
-	s.interruptOwn(ctx)
+	return true
 }
 
 // interruptOwn interrupts the thread's running turn when Codex started

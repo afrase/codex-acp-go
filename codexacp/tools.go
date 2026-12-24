@@ -1,6 +1,7 @@
 package codexacp
 
 import (
+	"cmp"
 	"encoding/json"
 	"regexp"
 	"slices"
@@ -74,14 +75,15 @@ func (t *tools) summaryPart(id string) bool {
 // turnEnded forgets what only a turn's permission requests need, and
 // gives the end of a compaction the turn left running: Codex ends the
 // item of one that worked, and says no more of one that was interrupted
-// or failed.
-func (t *tools) turnEnded() []acp.SessionUpdate {
+// or failed. One that goes on has no end yet: the compaction Codex runs
+// next is shown as its call.
+func (t *tools) turnEnded(goesOn bool) []acp.SessionUpdate {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	clear(t.changes)
 	clear(t.sources)
 	clear(t.mcp)
-	if t.compacts == "" {
+	if t.compacts == "" || goesOn {
 		return nil
 	}
 	id := t.compacts
@@ -226,12 +228,16 @@ func (t *tools) other(started bool, it appserver.Item) []acp.SessionUpdate {
 			Kind: "read", Status: "completed", Content: []acp.ToolCallContent{content(link)},
 			Locations: []acp.ToolCallLocation{{Path: it.Path}}, RawInput: raw(map[string]any{"path": it.Path})})}
 	case "contextCompaction":
+		if started && t.compacts != "" {
+			return nil // the call that goes on
+		}
 		if started {
 			t.compacts = it.ID
 			return []acp.SessionUpdate{call(acp.ToolCall{ToolCallID: acp.ToolCallID(it.ID), Title: compactTitle, Kind: "think", Status: "in_progress"})}
 		}
+		id := cmp.Or(t.compacts, it.ID)
 		t.compacts = ""
-		return []acp.SessionUpdate{callUpdate(acp.ToolCallUpdate{ToolCallID: acp.ToolCallID(it.ID), Title: compactTitle, Status: "completed"})}
+		return []acp.SessionUpdate{callUpdate(acp.ToolCallUpdate{ToolCallID: acp.ToolCallID(id), Title: compactTitle, Status: "completed"})}
 	case "collabAgentToolCall":
 		input := raw(map[string]any{"prompt": it.Prompt, "senderThreadId": it.SenderThreadID, "receiverThreadIds": it.ReceiverThreadIDs,
 			"agentsStates": it.AgentsStates, "model": it.Model, "reasoningEffort": it.ReasoningEffort, "status": it.Status})

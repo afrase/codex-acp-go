@@ -94,6 +94,7 @@ type compaction struct {
 	kind  turnKind
 	held  *appserver.Turn // the end of a turn that may have been the compaction's
 	timer *time.Timer     // ends the prompt with held
+	again bool            // it failed as too large, and goes on without images (compactAgain)
 }
 
 // turnKind is what the items of a turn say it is.

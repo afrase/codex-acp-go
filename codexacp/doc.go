@@ -34,7 +34,11 @@
 // Each session offers the command compact, and Codex's skills as $name.
 // A prompt of "/compact" alone has Codex summarize the conversation to
 // free up context, and lasts as long as that takes; with anything beside
-// it, the prompt is refused, as Codex's compaction takes nothing.
+// it, the prompt is refused, as Codex's compaction takes nothing. When
+// the conversation is too large for the server even to compact, the
+// prompt goes on with a compaction without its images, and says so. The
+// agent opens the thread again for it, before and after, and runs `codex
+// debug models` once.
 //
 // # Signing in
 //

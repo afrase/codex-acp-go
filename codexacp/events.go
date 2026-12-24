@@ -15,6 +15,13 @@ import (
 // id, tools as tool calls, warnings as agent text, and Codex's to-do plan
 // as a plan update.
 func (s *session) notified(method string, params json.RawMessage) {
+	s.mu.Lock()
+	q := s.quiet
+	s.mu.Unlock()
+	if q != nil {
+		q.notified(method, params)
+		return
+	}
 	switch method {
 	case "turn/started", "turn/completed":
 		var n appserver.TurnNotification
@@ -27,7 +34,7 @@ func (s *session) notified(method string, params json.RawMessage) {
 			n.Turn = appserver.Turn{ID: id}
 		}
 		if method == "turn/completed" {
-			for _, u := range s.tools.turnEnded() {
+			for _, u := range s.tools.turnEnded(s.goesOn(n.Turn)) {
 				s.update(u)
 			}
 			s.completed(n.Turn)

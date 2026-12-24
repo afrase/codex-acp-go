@@ -71,6 +71,9 @@ func (a *agent) reopen(ctx context.Context, id, cwd string, servers []acp.MCPSer
 		delete(a.early, id)
 		a.mu.Unlock()
 	}()
+	if old, err := a.session(acp.SessionID(id)); err == nil {
+		old.settled(ctx) // the thread may be open without images
+	}
 	materialized := true
 	err = a.call(ctx, "thread/resume", appserver.ThreadResumeParams{ThreadID: id, Cwd: cwd, Config: config, ExcludeTurns: true}, &opened)
 	switch details := errorDetails(err); {
@@ -90,7 +93,7 @@ func (a *agent) reopen(ctx context.Context, id, cwd string, servers []acp.MCPSer
 	default:
 		return nil, opened, false, err
 	}
-	s := newSession(a, id, cwd)
+	s := newSession(a, id, cwd, config)
 	if err := a.open(ctx, s, opened); err != nil {
 		if materialized {
 			a.letGo(ctx, id)

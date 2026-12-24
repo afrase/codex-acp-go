@@ -19,6 +19,8 @@ type session struct {
 	a   *agent
 	id  string // the thread's id
 	cwd string
+	// config is what the thread was opened with (threadConfig).
+	config map[string]any
 
 	mu       sync.Mutex
 	settings settings
@@ -38,10 +40,11 @@ type session struct {
 	published string                // the commands sent last, as JSON
 	stale     map[string]bool       // the turns interrupted, by id
 	tools     *tools
+	quiet     *quiet // takes the thread's notifications while it is opened again (reopened)
 }
 
-func newSession(a *agent, id, cwd string) *session {
-	return &session{a: a, id: id, cwd: cwd, tools: newTools(), prompting: make(chan struct{}, 1), wake: make(chan struct{}), settings: settings{mode: defaultMode, collab: "default"}}
+func newSession(a *agent, id, cwd string, config map[string]any) *session {
+	return &session{a: a, id: id, cwd: cwd, config: config, tools: newTools(), prompting: make(chan struct{}, 1), wake: make(chan struct{}), settings: settings{mode: defaultMode, collab: "default"}}
 }
 
 // update sends the client one of the session's updates.
@@ -158,7 +161,7 @@ func (a *agent) NewSession(ctx context.Context, req *acp.NewSessionRequest) (*ac
 	if err := a.call(ctx, "thread/start", appserver.ThreadStartParams{Cwd: req.Cwd, Config: config}, &opened); err != nil {
 		return nil, err
 	}
-	s := newSession(a, opened.Thread.ID, req.Cwd)
+	s := newSession(a, opened.Thread.ID, req.Cwd, config)
 	s.total = &appserver.TokenCount{} // a new thread has used nothing
 	if err := a.open(ctx, s, opened); err != nil {
 		a.letGo(ctx, s.id)

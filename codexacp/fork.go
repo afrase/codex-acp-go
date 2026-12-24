@@ -35,7 +35,7 @@ func (a *agent) ForkSession(ctx context.Context, req *acp.ForkSessionRequest) (*
 	if err != nil {
 		return nil, err
 	}
-	s := newSession(a, opened.Thread.ID, req.Cwd)
+	s := newSession(a, opened.Thread.ID, req.Cwd, config)
 	s.titled = a.forkTitled(string(req.SessionID), opened.Thread)
 	if err := a.open(ctx, s, opened); err != nil {
 		a.letGo(ctx, opened.Thread.ID)
