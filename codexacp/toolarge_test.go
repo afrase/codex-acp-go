@@ -431,21 +431,39 @@ func TestCompactTooLargeFails(t *testing.T) {
 	})
 }
 
-// Should the thread not open as it was, the prompt says so, the session
-// is closed, and no one listens to the thread, so that Codex drops it.
+// Should the thread not open as it was, the prompt says so, and whether
+// it was compacted; the session is closed, and no one listens to the
+// thread, so that Codex drops it.
 func TestCompactTooLargeLost(t *testing.T) {
-	k := newStuck()
-	k.backFail = "the config doesn't load"
-	h, sid := k.session(t)
-	got := ended(t, h.ask(t.Context(), sid, textBlock("/compact")))
-	if words := codexWords(got.err); !strings.Contains(words, "load it again to go on") || !strings.Contains(words, "the config doesn't load") {
-		t.Errorf("prompt: %s, %s", got, words)
-	}
-	if got, want := k.story(), "fails, unsubscribe, opened without images, compacts, unsubscribe, unsubscribe"; got != want {
-		t.Errorf("the thread: %s", got)
-	}
-	if got := ended(t, h.ask(t.Context(), sid, textBlock("Bake bread"))); got.err == nil {
-		t.Error("the session is still open")
+	const noConfig, writer = "the config doesn't load", "thread thr_1 already has an active writer"
+	still := map[string]any{"message": "Still no.", "codexErrorInfo": "contextWindowExceeded"}
+	for _, c := range []struct {
+		name, back string
+		textErr    map[string]any
+		want       string
+	}{
+		{"compacted", noConfig, nil, "Codex compacted this conversation, but didn't open it again. Nothing in it is lost: load it again to go on. " + noConfig},
+		{"not compacted", noConfig, still, "The bread doesn't fit the oven.\n\nThis conversation wasn't compacted, and Codex didn't open it again after trying. Nothing in it is lost: load it again to go on. " + noConfig},
+		{"in use", writer, still, writer},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			k := newStuck()
+			k.backFail, k.textErr = c.back, c.textErr
+			h, sid := k.session(t)
+			got := ended(t, h.ask(t.Context(), sid, textBlock("/compact")))
+			if words := codexWords(got.err); words != c.want {
+				t.Errorf("prompt: %s, %s", got, words)
+			}
+			if e, ok := errors.AsType[*acp.Error](got.err); !ok || strings.Contains(e.Message, "another Codex client") != (c.back == writer) {
+				t.Errorf("prompt: %s", got)
+			}
+			if got := k.story(); !strings.HasSuffix(got, "unsubscribe") || strings.Contains(got, "opened as it was") {
+				t.Errorf("the thread: %s", got)
+			}
+			if got := ended(t, h.ask(t.Context(), sid, textBlock("Bake bread"))); got.err == nil {
+				t.Error("the session is still open")
+			}
+		})
 	}
 }
 
@@ -485,7 +503,7 @@ func TestCompactTooLargeStays(t *testing.T) {
 		k := stays(1 << 30)
 		h, sid := k.session(t)
 		got := ended(t, h.ask(t.Context(), sid, textBlock("/compact")))
-		if words := codexWords(got.err); !strings.Contains(words, "still has the thread loaded") {
+		if words := codexWords(got.err); !strings.Contains(words, "wasn't compacted") || !strings.Contains(words, "still has the thread loaded") {
 			t.Errorf("prompt: %s, %s", got, words)
 		}
 		if err := load(h, sid); !strings.Contains(codexWords(err), "Try again in a minute") {

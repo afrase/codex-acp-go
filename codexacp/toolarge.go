@@ -106,8 +106,7 @@ func (s *session) compactAgain(ctx context.Context, t *turn, st settings, first 
 	if lost != nil {
 		s.a.letGo(ctx, s.id)
 		s.a.forget(s) // a load doesn't wait for this prompt from here
-		return first, false, &acp.Error{Code: acp.ErrorCodeInternalError, Message: "Internal error",
-			Data: raw(map[string]any{"details": "Codex didn't open the conversation again after compacting it. Nothing in it is lost: load it again to go on. " + cmp.Or(errorDetails(lost), lost.Error())})}
+		return first, false, s.lost(first, why == nil && end.Status == "completed", cmp.Or(errorDetails(lost), lost.Error()))
 	}
 	if ctx.Err() != nil {
 		return first, false, ctx.Err()
@@ -121,6 +120,21 @@ func (s *session) compactAgain(ctx context.Context, t *turn, st settings, first 
 	defer t.mu.Unlock()
 	t.codexErr, t.failure = first.Error, nil
 	return first, closed, nil
+}
+
+// lost is what the prompt fails with when the thread isn't open again,
+// for the reason why. Its compaction ended with first, and the one
+// without images may have worked.
+func (s *session) lost(first appserver.Turn, compacted bool, why string) error {
+	if activeWriter.MatchString(why) {
+		return inUse(s.id, why)
+	}
+	words := "Codex compacted this conversation, but didn't open it again."
+	if !compacted {
+		words = serviceMessage(first.Error.Message) + "\n\nThis conversation wasn't compacted, and Codex didn't open it again after trying."
+	}
+	return &acp.Error{Code: acp.ErrorCodeInternalError, Message: "Internal error",
+		Data: raw(map[string]any{"details": words + " Nothing in it is lost: load it again to go on. " + why})}
 }
 
 // withoutImages compacts the thread, opened with models that take text

@@ -83,9 +83,7 @@ func (a *agent) reopen(ctx context.Context, id, cwd string, servers []acp.MCPSer
 	switch details := errorDetails(err); {
 	case err == nil:
 	case activeWriter.MatchString(details):
-		return nil, opened, false, &acp.Error{Code: acp.ErrorCodeInvalidRequest,
-			Message: "This Codex session is in use by another Codex client (the Codex app, the CLI or an IDE extension). Close the session there or quit that client, then try again.",
-			Data:    raw(map[string]any{"reason": "thread_active_writer", "threadId": id, "details": details})}
+		return nil, opened, false, inUse(id, details)
 	case strings.Contains(details, "no rollout found for thread id"):
 		var read appserver.ThreadReadResponse
 		if a.call(ctx, "thread/read", appserver.ThreadReadParams{ThreadID: id}, &read) != nil {
@@ -108,6 +106,14 @@ func (a *agent) reopen(ctx context.Context, id, cwd string, servers []acp.MCPSer
 }
 
 var activeWriter = regexp.MustCompile(`\bthread \S+ already has an active writer\b`)
+
+// inUse is the refusal of a thread another Codex client writes; details
+// are Codex's words (activeWriter).
+func inUse(thread, details string) error {
+	return &acp.Error{Code: acp.ErrorCodeInvalidRequest,
+		Message: "This Codex session is in use by another Codex client (the Codex app, the CLI or an IDE extension). Close the session there or quit that client, then try again.",
+		Data:    raw(map[string]any{"reason": "thread_active_writer", "threadId": thread, "details": details})}
+}
 
 // errorDetails is the text of an app-server's error, as a.call passes it
 // on, or "".
