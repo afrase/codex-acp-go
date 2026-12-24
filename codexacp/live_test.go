@@ -605,3 +605,38 @@ func TestLiveSignInOpensAPage(t *testing.T) {
 	}
 	refused()
 }
+
+// TestLiveCompact: "/compact" compacts a thread, a loaded one and a fork
+// too, and one with nothing in it; the replay has each compaction and no
+// message for it.
+func TestLiveCompact(t *testing.T) {
+	l := liveStart(t)
+	const call = `"title":"Compact conversation"`
+	compact := func(sid string) {
+		t.Helper()
+		n := len(l.updates())
+		if resp := l.prompt(sid, "/compact"); resp.StopReason != acp.StopReasonEndTurn {
+			t.Errorf("stop %s", resp.StopReason)
+		}
+		if got := l.updates()[n:]; strings.Count(got, call) != 2 || !strings.Contains(got, `"completed"`) || !strings.Contains(got, `"usage_update"`) {
+			t.Errorf("a compaction shows\n%s", got)
+		}
+	}
+	sid := l.open("")
+	compact(sid) // with nothing in it
+	l.prompt(sid, "Reply with exactly: hi there")
+	compact(sid)
+	n := len(l.updates())
+	l.reload(sid)
+	replay := l.updates()[n:]
+	if got := strings.Count(replay, call); got != 2 || strings.Contains(replay, "/compact") {
+		t.Errorf("replayed %d compactions, want 2:\n%s", got, replay)
+	}
+	compact(sid)
+	fork, err := l.conn.ForkSession(t.Context(), &acp.ForkSessionRequest{SessionID: acp.SessionID(sid), Cwd: l.repo, MCPServers: []acp.MCPServer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	compact(string(fork.SessionID))
+	l.prompt(string(fork.SessionID), "Reply with exactly: done")
+}

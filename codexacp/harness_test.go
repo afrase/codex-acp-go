@@ -21,7 +21,8 @@ import (
 type client struct {
 	acp.UnimplementedClient
 	mu      sync.Mutex
-	updates []string // each update's JSON
+	updates []string // each update's JSON, but the commands'
+	offers  []string // each available_commands_update's JSON: every session sends one, at a time of its own
 	asked   []*acp.RequestPermissionRequest
 	more    chan struct{}
 	permit  func(*acp.RequestPermissionRequest) (*acp.RequestPermissionResponse, error)
@@ -54,7 +55,11 @@ func (c *client) SessionUpdate(_ context.Context, n *acp.SessionNotification) er
 	}
 	c.logged("@ " + string(b))
 	c.mu.Lock()
-	c.updates = append(c.updates, string(b))
+	if n.Update.AvailableCommandsUpdate != nil {
+		c.offers = append(c.offers, string(b))
+	} else {
+		c.updates = append(c.updates, string(b))
+	}
 	c.mu.Unlock()
 	c.signal()
 	return nil
@@ -290,6 +295,28 @@ func (h *harness) waitUpdates(n int) string {
 		h.t.Fatalf("%d updates, want %d:\n%s", got, n, h.updates())
 	}
 	return h.updates()
+}
+
+// waitOffer waits for the first list of commands the client gets.
+func (h *harness) waitOffer() string {
+	h.t.Helper()
+	var got string
+	if !h.until(5*time.Second, func(c *client) bool {
+		if len(c.offers) > 0 {
+			got = c.offers[0]
+		}
+		return got != ""
+	}) {
+		h.t.Fatal("no list of commands")
+	}
+	return got
+}
+
+// offered is how many lists of commands the client got.
+func (h *harness) offered() int {
+	h.c.mu.Lock()
+	defer h.c.mu.Unlock()
+	return len(h.c.offers)
 }
 
 // waitAsked waits for the client's nth permission request (from 1).

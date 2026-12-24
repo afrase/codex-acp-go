@@ -27,7 +27,10 @@ func (a *agent) ExtMethod(ctx context.Context, method string, params json.RawMes
 // codex-acp does. With no turn running, or one that ended under it, a
 // client that asks for promptRequired gets that answer and sends the
 // message as a prompt itself; for any other client the message starts a
-// turn of its own, as codex-acp starts one for every client.
+// turn of its own, as codex-acp starts one for every client. A running
+// compaction counts as no turn, since Codex adds nothing to one, and so
+// does any turn for a "/compact", which isn't words for the model: the
+// prompt either becomes waits for the turn to end.
 func (a *agent) steer(ctx context.Context, req *steering.Request[acp.ContentBlock]) (*steering.Response, error) {
 	s, err := a.session(acp.SessionID(req.SessionID))
 	if err != nil {
@@ -37,13 +40,17 @@ func (a *agent) steer(ctx context.Context, req *steering.Request[acp.ContentBloc
 	if len(input) == 0 {
 		return nil, invalidParams("steering: an empty prompt")
 	}
+	compacts, err := compactPrompt(req.Prompt)
+	if err != nil {
+		return nil, err
+	}
 	s.mu.Lock()
 	m, listed := s.settings.current()
 	s.mu.Unlock()
 	if hasImage(input) && listed && !takesImages(m) {
 		return nil, &acp.Error{Code: acp.ErrorCodeInvalidRequest, Message: "The current model does not support image input"}
 	}
-	if t := s.running(); t != nil {
+	if t := s.running(); t != nil && !compacts && !t.compacts {
 		select { // a turn starting: its id first, as codex-acp waits for it
 		case <-t.known:
 		case <-t.ctx.Done():

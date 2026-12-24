@@ -33,6 +33,9 @@ type turn struct {
 	// come after it.
 	stop    sync.Once
 	stopped chan struct{}
+	// compacts says the turn is a compaction (startCompaction): its id
+	// comes only with turn/started, and Codex takes no steered message in.
+	compacts bool
 	// late is closed interruptGrace after the turn was cancelled: Codex
 	// hasn't ended it, and the prompt ends without its turn/completed.
 	late     chan struct{}
@@ -51,7 +54,8 @@ type turn struct {
 }
 
 // Prompt runs a turn: the prompt as Codex input, in the session's mode,
-// model and effort, until turn/completed.
+// model and effort, or the compaction "/compact" asks for, until
+// turn/completed.
 func (a *agent) Prompt(ctx context.Context, req *acp.PromptRequest) (*acp.PromptResponse, error) {
 	return a.prompt(ctx, sequence(ctx), req)
 }
@@ -78,6 +82,10 @@ func (a *agent) prompt(ctx context.Context, seq uint64, req *acp.PromptRequest) 
 	if len(input) == 0 {
 		return nil, invalidParams("an empty prompt")
 	}
+	compacts, err := compactPrompt(req.Prompt)
+	if err != nil {
+		return nil, err
+	}
 	if ok, err := s.waitTurn(ctx, seq); !ok {
 		if err != nil {
 			return nil, err
@@ -99,7 +107,7 @@ func (a *agent) prompt(ctx context.Context, seq uint64, req *acp.PromptRequest) 
 		}
 	}
 	tctx, cancel := context.WithCancel(a.ctx)
-	t := &turn{ctx: tctx, cancel: cancel, gone: make(chan struct{}), known: make(chan struct{}), done: make(chan struct{}), late: make(chan struct{}),
+	t := &turn{compacts: compacts, ctx: tctx, cancel: cancel, gone: make(chan struct{}), known: make(chan struct{}), done: make(chan struct{}), late: make(chan struct{}),
 		stopped: make(chan struct{}), ended: make(chan appserver.Turn, 1), early: map[string]appserver.Turn{}, usage: tokens{start: s.total}}
 	s.turn = t
 	s.mu.Unlock()
@@ -118,28 +126,21 @@ func (a *agent) prompt(ctx context.Context, seq uint64, req *acp.PromptRequest) 
 		s.mu.Unlock()
 	}()
 
-	m, _ := modeByID(st.mode)
-	params := appserver.TurnStartParams{ThreadID: s.id, Input: input, ApprovalPolicy: m.approval, ApprovalsReviewer: m.reviewer,
-		SandboxPolicy: m.sandbox, Model: st.model, Effort: st.effort, Summary: "auto"}
-	answer, err := s.startTurn(ctx, t, params)
+	if compacts {
+		err = s.startCompaction(ctx, t, st)
+	} else {
+		err = s.startPrompt(ctx, t, st, input)
+	}
 	if err != nil {
 		return nil, err
 	}
-	var started appserver.TurnStartResponse
-	if err := json.Unmarshal(answer, &started); err != nil {
-		return nil, s.unreadStart(ctx, t, answer, err)
-	}
-	s.started(t, started.Turn.ID)
 
 	var end appserver.Turn
 	closed := false
 	select {
 	case end = <-t.ended:
 	case <-ctx.Done():
-		s.interrupt(t)
-		if a.client.Err() == nil { // withdrawn: the next prompt's turn/start comes after the interrupt
-			t.interruptSent(context.WithoutCancel(ctx)) // bounded by the grace
-		}
+		s.withdraw(ctx, t)
 		return nil, ctx.Err()
 	case <-t.gone: // closed mid-turn (interrupted first): cancelled, as codex-acp ends it
 		closed = true
@@ -160,11 +161,33 @@ func (a *agent) prompt(ctx context.Context, seq uint64, req *acp.PromptRequest) 
 		return nil, failure
 	}
 	s.commands(ctx, true) // a turn may have added a skill
-	s.promptTitle(req.Prompt)
+	if !compacts {
+		s.promptTitle(req.Prompt)
+	}
 	if end.Status == "failed" || codexErr != nil {
 		return nil, failedTurn(codexErr, usage)
 	}
 	return &acp.PromptResponse{StopReason: acp.StopReasonEndTurn, Usage: usage}, nil
+}
+
+// withdraw interrupts the turn of a prompt the client withdrew, and waits
+// until Codex has answered, interruptGrace at most: the next prompt's
+// turn/start comes after it. A compaction's turn is waited for too, as
+// nothing but its turn/started, read while the prompt runs, gives its id.
+func (s *session) withdraw(ctx context.Context, t *turn) {
+	s.interrupt(t)
+	if s.a.client.Err() != nil { // the client is gone, and Codex goes with it
+		return
+	}
+	if t.compacts {
+		select {
+		case <-t.known:
+		case <-t.ended: // never started
+		case <-t.gone:
+		case <-t.late:
+		}
+	}
+	t.interruptSent(context.WithoutCancel(ctx)) // bounded by the grace
 }
 
 // waitTurn takes the session's one turn for the seq-th of the client's
@@ -197,6 +220,24 @@ func (s *session) waitTurn(ctx context.Context, seq uint64) (bool, error) {
 			return false, ctx.Err()
 		}
 	}
+}
+
+// startPrompt starts the turn of a prompt of input, in the session's
+// settings.
+func (s *session) startPrompt(ctx context.Context, t *turn, st settings, input []appserver.UserInput) error {
+	m, _ := modeByID(st.mode)
+	params := appserver.TurnStartParams{ThreadID: s.id, Input: input, ApprovalPolicy: m.approval, ApprovalsReviewer: m.reviewer,
+		SandboxPolicy: m.sandbox, Model: st.model, Effort: st.effort, Summary: "auto"}
+	answer, err := s.startTurn(ctx, t, params)
+	if err != nil {
+		return err
+	}
+	var started appserver.TurnStartResponse
+	if err := json.Unmarshal(answer, &started); err != nil {
+		return s.unreadStart(ctx, t, answer, err)
+	}
+	s.started(t, started.Turn.ID)
+	return nil
 }
 
 // startTurn sends turn/start and gives its answer. A prompt withdrawn
@@ -319,10 +360,7 @@ func (s *session) completed(end appserver.Turn) {
 	defer t.mu.Unlock()
 	switch t.id {
 	case end.ID:
-		select {
-		case t.ended <- end:
-		default:
-		}
+		t.end(end)
 	case "":
 		t.early[end.ID] = end
 	}

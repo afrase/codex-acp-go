@@ -29,6 +29,13 @@
 // Codex asks for goes to the client; the agent never allows anything
 // itself.
 //
+// # Commands
+//
+// Each session offers the command compact, and Codex's skills as $name.
+// A prompt of "/compact" alone has Codex summarize the conversation to
+// free up context, and lasts as long as that takes; with anything beside
+// it, the prompt is refused, as Codex's compaction takes nothing.
+//
 // # Signing in
 //
 // Without a login its provider needs, Codex can't open a session: the

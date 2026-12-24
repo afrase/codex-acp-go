@@ -174,19 +174,19 @@ func main() {
 | Sign-in | API key and ChatGPT, through ACP's `authenticate` (see [Signing in](#signing-in)). |
 | Sessions | New, load (replays the history), resume, fork (whole, or up to a message, with the JetBrains fork-at extension), list (by folder), delete (Codex archives the thread), close. |
 | Prompts | Text, images, resource links and embedded resources. Cancel (Codex interrupts the turn, also one it runs by itself toward a goal, and pauses the goal). A second prompt waits for the running turn. |
-| Steering | A message sent during a turn joins it (`_session/steering`). With no turn running, it answers `promptRequired` when the client asks for that, or starts a turn. |
+| Steering | A message sent during a turn joins it (`_session/steering`), except during a `/compact`, which it follows as a prompt. With no turn running, it answers `promptRequired` when the client asks for that, or starts a turn. |
 | Modes | Read-only, Workspace access, Auto review (the default) and Full access, as codex-acp has them. |
 | Config options | Mode, collaboration mode (Default, Plan), model, and reasoning effort for a model that has levels. Under a model provider other than OpenAI, the models offered are the ones Codex lists for that provider (from a model catalog, or listed by the provider) when they include the one `config.toml` names, else that model alone. |
 | Turn output | Text and thoughts, streamed. Codex's to-do plan as a plan. Usage and the context window. The session's title. Codex's warnings, as text. |
 | Tool calls | Commands, with their output streamed (`_meta.terminal_output_delta`, `_meta.terminal_exit`). File edits, as diffs. MCP tool calls. Web search. Image views. Compaction. Subagent calls, as plain calls. |
 | Permissions | Every approval Codex asks for in an open session goes to the client: commands (with Codex's own choices, such as "don't ask again" for a command prefix), file edits, and MCP tool approvals. A subagent's approvals go to the session whose turn started it, as codex-acp sends them, with the edit's diffs or the MCP call's title and input, as its calls aren't shown. The agent never allows anything itself. |
 | Questions | A plan-mode question (`request_user_input`) as a form, each answer with an optional note, if the client takes form elicitation. An MCP server's form too. A subagent's, in the session whose turn started it. |
-| Commands | Codex's skills, offered as `$name` commands. |
+| Commands | `/compact`: Codex summarizes the conversation to free up context, in the session's model, and the prompt ends when it has. Codex takes nothing with it, so a `/compact` with instructions, images or files is refused, saying so. Codex's skills, offered as `$name` commands. |
 | MCP | MCP servers from the client (stdio, HTTP), added to the thread's config. |
 
 Not yet:
 
-- **codex-acp's own slash commands**: `/plan`, `/compact`, `/review`,
+- **codex-acp's other slash commands**: `/plan`, `/review`,
   `/review-branch`, `/review-commit`, `/status`, `/mcp`, `/skills`,
   `/goal`, `/rename`, `/logout`.
 - **The fast-mode option** (Codex's service tier).

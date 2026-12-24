@@ -46,7 +46,7 @@ func (s *session) notified(method string, params json.RawMessage) {
 			return
 		}
 		s.a.discover(s.id, s.id, it)
-		if method == "item/started" && it.Type != "userMessage" {
+		if method == "item/started" && it.Type != "userMessage" && it.Type != "contextCompaction" {
 			s.modelOutput()
 		}
 		for _, u := range s.tools.item(method == "item/started", it) {
@@ -183,6 +183,10 @@ func (s *session) unthreaded(method string, params json.RawMessage) {
 	}
 	switch method {
 	case "warning":
+		if t := s.running(); refusedBeside(t, w.Message) {
+			t.end(appserver.Turn{Status: "failed", Error: &appserver.TurnError{Message: w.Message}})
+			return
+		}
 		s.update(chunk("agent_message_chunk", "", "Warning: "+w.Message+"\n\n"))
 	case "configWarning":
 		text := w.Summary
@@ -226,8 +230,13 @@ func (s *session) turnError(params json.RawMessage) {
 // The prompt's own fails the prompt, which alone has Codex's words
 // (failedTurn), but for a spent limit's, which are also agent text, as
 // codex-acp has them. Another turn's is agent text; one that comes before
-// t's id is known waits for it (started).
+// t's id is known waits for it (started), but for the one Codex refuses a
+// compaction with, which ends it.
 func (s *session) finalError(t *turn, n appserver.ErrorNotification) {
+	if s.refused(t, n.TurnID) {
+		t.end(appserver.Turn{Status: "failed", Error: &n.Error})
+		return
+	}
 	switch n.Error.ErrorInfo() {
 	case "unauthorized":
 		t.fail(&acp.Error{Code: acp.ErrorCodeAuthenticationRequired, Message: "Authentication required"})

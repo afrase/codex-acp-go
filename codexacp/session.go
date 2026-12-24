@@ -185,13 +185,22 @@ func (a *agent) CloseSession(ctx context.Context, req *acp.CloseSessionRequest) 
 // closeSession closes s: its turn interrupted first, a prompt's or one
 // Codex runs by itself, then its thread unsubscribed.
 func (a *agent) closeSession(ctx context.Context, s *session) error {
+	s.mu.Lock()
+	s.closeLocked() // a prompt waiting starts no turn
+	s.mu.Unlock()
+	if t := s.running(); t != nil && t.compacts { // its id comes with turn/started, which only an open session hears
+		s.interrupt(t)
+		select {
+		case <-t.known:
+		case <-t.done:
+		case <-ctx.Done():
+		case <-a.ctx.Done():
+		}
+	}
 	a.mu.Lock()
 	delete(a.sessions, s.id)
 	a.forgetChildren(s.id)
 	a.mu.Unlock()
-	s.mu.Lock()
-	s.closeLocked() // a prompt waiting starts no turn
-	s.mu.Unlock()
 	// A turn still running is interrupted first: once unsubscribed, the
 	// thread would go on working with no one to hear it.
 	if t := s.running(); t != nil {
