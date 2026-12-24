@@ -33,7 +33,7 @@ import (
 const imagesLeftOut = "This conversation was too large to compact with its pictures, so they were left out of what Codex keeps.\n\n"
 
 // reopenLimit is how long opening a thread again may take.
-const reopenLimit = 30 * time.Second
+var reopenLimit = 30 * time.Second
 
 // tooLarge says whether Codex ended a turn as its request was too large
 // for the server, by the code or the status it passes on: its own
@@ -104,8 +104,8 @@ func (s *session) compactAgain(ctx context.Context, t *turn, st settings, first 
 		s.update(u)
 	}
 	if lost != nil {
-		s.a.forget(s)
-		s.a.letGo(ctx, s.id) // Codex drops it, and the list of models with it
+		s.a.letGo(ctx, s.id)
+		s.a.forget(s) // a load doesn't wait for this prompt from here
 		return first, false, &acp.Error{Code: acp.ErrorCodeInternalError, Message: "Internal error",
 			Data: raw(map[string]any{"details": "Codex didn't open the conversation again after compacting it. Nothing in it is lost: load it again to go on. " + cmp.Or(errorDetails(lost), lost.Error())})}
 	}
@@ -140,15 +140,16 @@ func (s *session) withoutImages(t *turn, st settings) (end appserver.Turn, close
 	// models once no one listens to it.
 	config := maps.Clone(s.config)
 	config["model_catalog_json"], config["thread_unload_delay_secs"] = catalog, 1
-	left, why := s.reopened(config)
+	why = s.reopened(config)
 	_ = os.Remove(catalog) // Codex has read it
 	if why == nil {
 		if why = s.startCompaction(s.a.ctx, t, st); why == nil { // a cancel interrupts it, as any
 			end, closed, why = s.turnEnd(s.a.ctx, t)
 		}
 	}
-	if left {
-		if _, lost = s.reopened(s.config); lost != nil {
+	if s.a.isTextOnly(s.id) {
+		lost = s.asItWas()
+		if lost != nil {
 			return end, closed, why, lost
 		}
 	}
@@ -158,6 +159,23 @@ func (s *session) withoutImages(t *turn, st settings) (end appserver.Turn, close
 		}
 	}
 	return end, closed, why, nil
+}
+
+// asItWas opens the thread again as the session opened it. When that
+// doesn't work with the thread still loaded, Codex drops it first.
+func (s *session) asItWas() error {
+	err := s.reopened(s.config)
+	if err != nil {
+		s.a.log.Warn("the thread is opened again once Codex has dropped it", "session", s.id, "err", err)
+		_, heard := s.hush()
+		defer heard()
+		if err = s.a.dropped(s.a.ctx, s.id); err == nil {
+			ctx, cancel := context.WithTimeout(s.a.ctx, reopenLimit)
+			defer cancel()
+			err = s.a.call(ctx, "thread/resume", appserver.ThreadResumeParams{ThreadID: s.id, Cwd: s.cwd, Config: s.config, ExcludeTurns: true}, nil)
+		}
+	}
+	return err
 }
 
 // quiet takes a thread's notifications while it is opened again: the
@@ -241,39 +259,42 @@ var errKept = errors.New("the thread wasn't loaded anew")
 
 // reopened has Codex load the thread anew with config, and tries again
 // when it kept the thread: it may just have started a turn of its own,
-// toward a goal. It says whether it left the thread as it was loaded,
-// which it hasn't when it fails before that.
-func (s *session) reopened(config map[string]any) (left bool, err error) {
+// toward a goal.
+func (s *session) reopened(config map[string]any) (err error) {
 	for range 3 {
-		var gone bool
-		gone, err = s.loadedAnew(config)
-		if left = left || gone; !errors.Is(err, errKept) {
+		if err = s.loadedAnew(config); !errors.Is(err, errKept) {
 			break
 		}
 	}
-	return left, err
+	return err
 }
 
 // loadedAnew is a try of reopened. Codex reads a config only for a thread
 // it loads. It loads one anew that no one listens to, but only an idle
-// one (see idle).
-func (s *session) loadedAnew(config map[string]any) (left bool, err error) {
+// one (see idle). From where the thread is let go, agent.textOnly has it,
+// until it is loaded anew as it was.
+func (s *session) loadedAnew(config map[string]any) error {
 	ctx, cancel := context.WithTimeout(s.a.ctx, reopenLimit)
 	defer cancel()
 	q, heard := s.hush()
 	defer heard()
 	status, err := s.idle(ctx, q)
 	if err != nil {
-		return false, err
+		return err
+	}
+	_, textOnly := config["model_catalog_json"]
+	if textOnly {
+		s.a.setTextOnly(s.id, true)
 	}
 	if err := s.a.call(ctx, "thread/unsubscribe", appserver.ThreadID{ThreadID: s.id}, nil); err != nil {
-		return true, err
+		return err
 	}
 	err = s.a.call(ctx, "thread/resume", appserver.ThreadResumeParams{ThreadID: s.id, Cwd: s.cwd, Config: config, ExcludeTurns: true}, nil)
 	if status != "notLoaded" && !q.wasDropped(err == nil) {
-		return true, cmp.Or(err, errKept)
+		return cmp.Or(err, errKept)
 	}
-	return true, err
+	s.a.setTextOnly(s.id, textOnly)
+	return err
 }
 
 // idle waits until the thread is idle, or not loaded, and says which. For
@@ -321,6 +342,49 @@ func pause(ctx context.Context) error {
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
+	}
+}
+
+// setTextOnly notes whether Codex may have the thread open with models
+// that take text alone.
+func (a *agent) setTextOnly(thread string, is bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if is {
+		a.textOnly[thread] = true
+	} else {
+		delete(a.textOnly, thread)
+	}
+}
+
+func (a *agent) isTextOnly(thread string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.textOnly[thread]
+}
+
+// dropped lets go of a thread that may be open with models that take text
+// alone, and waits until Codex has dropped it. Opened again before that,
+// it would stay so, and Codex would leave out every image unsaid.
+func (a *agent) dropped(ctx context.Context, thread string) error {
+	if !a.isTextOnly(thread) {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, reopenLimit)
+	defer cancel()
+	a.letGo(ctx, thread)
+	for {
+		status, err := a.status(ctx, thread)
+		if status == "notLoaded" {
+			a.setTextOnly(thread, false)
+			return nil
+		}
+		if err == nil {
+			err = pause(ctx)
+		}
+		if err != nil {
+			return fmt.Errorf("Codex still has the thread loaded: %w", err)
+		}
 	}
 }
 

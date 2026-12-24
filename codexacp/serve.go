@@ -69,6 +69,9 @@ type agent struct {
 	// early has each thread that reopens, with the last status Codex gave
 	// it before its session was open here (nil: none), for open to pass on.
 	early map[string]json.RawMessage
+	// textOnly has each thread Codex may have open with models that take
+	// text alone (withoutImages).
+	textOnly map[string]bool
 }
 
 // Serve runs the agent on r and w, the client's streams, until the client
@@ -78,7 +81,7 @@ type agent struct {
 // first, an error saying so when the app-server exited on its own, and
 // otherwise what broke the connection.
 func Serve(ctx context.Context, r io.Reader, w io.Writer, cfg Config) error {
-	a := &agent{cfg: cfg, log: cfg.Log, grace: interruptGrace, settle: compactSettle, sessions: map[string]*session{}, children: map[string]string{}, turns: map[string]string{}, early: map[string]json.RawMessage{}}
+	a := &agent{cfg: cfg, log: cfg.Log, grace: interruptGrace, settle: compactSettle, sessions: map[string]*session{}, children: map[string]string{}, turns: map[string]string{}, early: map[string]json.RawMessage{}, textOnly: map[string]bool{}}
 	if a.log == nil {
 		a.log = slog.New(slog.DiscardHandler)
 	}

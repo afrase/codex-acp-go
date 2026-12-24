@@ -74,6 +74,10 @@ func (a *agent) reopen(ctx context.Context, id, cwd string, servers []acp.MCPSer
 	if old, err := a.session(acp.SessionID(id)); err == nil {
 		old.settled(ctx) // the thread may be open without images
 	}
+	if err := a.dropped(ctx, id); err != nil { // and still be, when it didn't open as it was
+		return nil, opened, false, &acp.Error{Code: acp.ErrorCodeInternalError, Message: "Internal error",
+			Data: raw(map[string]any{"details": "Codex hasn't closed this conversation since it was compacted without its pictures. Try again in a minute. " + cmp.Or(errorDetails(err), err.Error())})}
+	}
 	materialized := true
 	err = a.call(ctx, "thread/resume", appserver.ThreadResumeParams{ThreadID: id, Cwd: cwd, Config: config, ExcludeTurns: true}, &opened)
 	switch details := errorDetails(err); {

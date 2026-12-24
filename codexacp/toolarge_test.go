@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	acp "github.com/afrase/acp-go/unstable"
 
@@ -42,6 +43,9 @@ type stuck struct {
 	turns    int
 	goal     string
 	backFail string // what it isn't opened with as it was
+	sticks   bool   // open without images, a failed thread stays failed
+	left     int    // thread/reads until Codex drops a failed thread no one listens to; 0: someone does
+	takes    int    // how many that is
 	kept     bool   // the first thread/resume finds a turn running
 	catalog  string
 	perm     os.FileMode
@@ -69,22 +73,36 @@ func newStuck() *stuck {
 	k.Then("turn/interrupt", func(params json.RawMessage) {
 		k.mu.Lock()
 		early := strings.Contains(string(params), `"turnId":""`)
+		stays := early || k.sticks && k.textOnly && k.failed
 		k.mu.Unlock()
-		if !early {
+		if !stays {
 			k.end("interrupted", nil)
 			return
 		}
-		k.set("systemError") // the compaction ends before it starts
+		k.set("systemError") // of an early one, the compaction ends before it starts
 		k.Notify("turn/completed", map[string]any{"threadId": "thr_1", "turn": appservertest.TurnOf(k.turnNow(), "interrupted")})
 	})
 	k.On("thread/read", func(json.RawMessage) (any, error) {
 		k.mu.Lock()
 		defer k.mu.Unlock()
+		if k.left--; k.left == 0 {
+			k.status = "notLoaded"
+			k.log = append(k.log, "dropped")
+		}
+		k.left = max(k.left, 0)
 		thread := appservertest.Thread("thr_1", "/w/proj")
 		thread["status"] = map[string]any{"type": k.status}
 		return map[string]any{"thread": thread}, nil
 	})
-	k.On("thread/unsubscribe", func(json.RawMessage) (any, error) { k.note("unsubscribe"); return map[string]any{}, nil })
+	k.On("thread/unsubscribe", func(json.RawMessage) (any, error) {
+		k.note("unsubscribe")
+		k.mu.Lock()
+		defer k.mu.Unlock()
+		if k.status == "systemError" {
+			k.left = k.takes
+		}
+		return map[string]any{}, nil
+	})
 	k.On("thread/resume", k.resume)
 	k.On("thread/goal/get", func(json.RawMessage) (any, error) {
 		k.mu.Lock()
@@ -207,7 +225,7 @@ func (k *stuck) resume(params json.RawMessage) (any, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if kept := k.kept; kept || k.status != "idle" && k.status != "notLoaded" {
-		k.kept = false
+		k.left, k.kept = 0, false
 		k.log = append(k.log, "joined")
 		return appservertest.Opened(appservertest.Thread("thr_1", "/w/proj")), nil // as it is loaded
 	}
@@ -429,6 +447,61 @@ func TestCompactTooLargeLost(t *testing.T) {
 	if got := ended(t, h.ask(t.Context(), sid, textBlock("Bake bread"))); got.err == nil {
 		t.Error("the session is still open")
 	}
+}
+
+// A thread that stays failed isn't loaded anew while it is loaded: Codex
+// drops it before it is opened as it was, or by a load. Joined as it is,
+// it would go on without images.
+func TestCompactTooLargeStays(t *testing.T) {
+	stays := func(takes int) *stuck {
+		k := newStuck()
+		k.sticks, k.takes = true, takes
+		k.textErr = map[string]any{"message": "Still no.", "codexErrorInfo": "contextWindowExceeded"}
+		return k
+	}
+	load := func(h *harness, sid string) error {
+		_, err := h.conn.ResumeSession(t.Context(), &acp.ResumeSessionRequest{SessionID: acp.SessionID(sid), Cwd: "/w/proj"})
+		return err
+	}
+	t.Run("a moment", func(t *testing.T) {
+		k := stays(3)
+		h, sid := k.session(t)
+		got := ended(t, h.ask(t.Context(), sid, textBlock("/compact")))
+		if codexWords(got.err) != "The bread doesn't fit the oven." {
+			t.Errorf("prompt: %s", got)
+		}
+		if err := load(h, sid); err != nil { // at once
+			t.Fatal(err)
+		}
+		if got, want := k.story(), "fails, unsubscribe, opened without images, unsubscribe, dropped, opened as it was, opened as it was"; got != want {
+			t.Errorf("the thread: %s", got)
+		}
+		k.usable(t, h, sid)
+	})
+	t.Run("too long", func(t *testing.T) {
+		was := reopenLimit
+		reopenLimit = time.Second
+		t.Cleanup(func() { reopenLimit = was })
+		k := stays(1 << 30)
+		h, sid := k.session(t)
+		got := ended(t, h.ask(t.Context(), sid, textBlock("/compact")))
+		if words := codexWords(got.err); !strings.Contains(words, "still has the thread loaded") {
+			t.Errorf("prompt: %s, %s", got, words)
+		}
+		if err := load(h, sid); !strings.Contains(codexWords(err), "Try again in a minute") {
+			t.Errorf("load: %v", err)
+		}
+		k.mu.Lock()
+		k.takes = 1
+		k.mu.Unlock()
+		if err := load(h, sid); err != nil {
+			t.Fatal(err)
+		}
+		if got := k.story(); strings.Contains(got, "joined") {
+			t.Errorf("the thread: %s", got)
+		}
+		k.usable(t, h, sid)
+	})
 }
 
 // A cancel, a close, a load and a withdrawn prompt, at any time while the
