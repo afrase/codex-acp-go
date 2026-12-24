@@ -29,12 +29,13 @@ const (
 // model_catalog_json compacts.
 type stuck struct {
 	*appservertest.Fake
-	fails   map[string]any // the error a compaction with images ends with
-	models  string         // what codex debug models prints
-	textErr map[string]any // the error one without images ends with, if any
-	reached chan string    // each phase, as it begins
-	hold    string         // the phase that waits for release
-	release chan struct{}
+	fails    map[string]any // the error a compaction with images ends with
+	models   string         // what codex debug models prints
+	textErr  map[string]any // the error one without images ends with, if any
+	reached  chan string    // each phase, as it begins
+	modeFail bool           // the thread doesn't take the session's mode
+	hold     string         // the phase that waits for release
+	release  chan struct{}
 
 	mu       sync.Mutex
 	status   string
@@ -60,7 +61,15 @@ func newStuck() *stuck {
 		opened["model"] = appservertest.Model2 // takes images
 		return opened, nil
 	})
-	k.On("thread/settings/update", appservertest.Reply(map[string]any{}))
+	k.On("thread/settings/update", func(params json.RawMessage) (any, error) {
+		if strings.Contains(string(params), "sandboxPolicy") {
+			if k.modeFail {
+				return nil, &appserver.Error{Code: appserver.CodeInternal, Message: "no"}
+			}
+			k.note("mode")
+		}
+		return map[string]any{}, nil
+	})
 	k.On("thread/compact/start", func(json.RawMessage) (any, error) {
 		k.mu.Lock()
 		defer k.mu.Unlock()
@@ -274,7 +283,7 @@ func (k *stuck) usable(t *testing.T, h *harness, sid string) {
 	}
 }
 
-const rescued = "fails, unsubscribe, opened without images, compacts, unsubscribe, opened as it was"
+const rescued = "fails, unsubscribe, opened without images, compacts, unsubscribe, opened as it was, mode"
 
 // A compaction refused as too large goes on in the same prompt: the
 // thread is opened with models that take text alone, compacted, and
@@ -396,9 +405,9 @@ func TestCompactTooLargeFails(t *testing.T) {
 		{"too large without images", func(k *stuck) {
 			k.textErr = map[string]any{"message": "Still no.", "codexErrorInfo": "contextWindowExceeded"}
 		},
-			"fails, unsubscribe, opened without images, unsubscribe, opened as it was"},
+			"fails, unsubscribe, opened without images, unsubscribe, opened as it was, mode"},
 		{"no login by then", func(k *stuck) { k.textErr = map[string]any{"message": "Who?", "codexErrorInfo": "unauthorized"} },
-			"fails, unsubscribe, opened without images, unsubscribe, opened as it was"},
+			"fails, unsubscribe, opened without images, unsubscribe, opened as it was, mode"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			k := newStuck()
@@ -491,7 +500,7 @@ func TestCompactTooLargeStays(t *testing.T) {
 		if err := load(h, sid); err != nil { // at once
 			t.Fatal(err)
 		}
-		if got, want := k.story(), "fails, unsubscribe, opened without images, unsubscribe, dropped, opened as it was, opened as it was"; got != want {
+		if got, want := k.story(), "fails, unsubscribe, opened without images, unsubscribe, dropped, opened as it was, mode, opened as it was"; got != want {
 			t.Errorf("the thread: %s", got)
 		}
 		k.usable(t, h, sid)
@@ -648,15 +657,30 @@ func TestCompactTooLargeAsItLoads(t *testing.T) {
 }
 
 // A goal Codex would work on as the thread opens is paused until the
-// thread is open as it was.
+// thread is open as it was, and has the session's mode: Codex opens it
+// with the sandbox of the user's config, and would work in that. When it
+// doesn't take the mode, the goal stays paused.
 func TestCompactTooLargeWithAGoal(t *testing.T) {
-	k := newStuck()
-	k.goal = "active"
-	h, sid := k.session(t)
-	if resp := h.prompt(sid, "/compact"); resp.StopReason != acp.StopReasonEndTurn {
-		t.Errorf("stop %s", resp.StopReason)
-	}
-	if got, want := k.story(), strings.Replace(rescued, "fails", "fails, goal paused", 1)+", goal active"; got != want {
-		t.Errorf("the thread: %s", got)
+	for _, modeFail := range []bool{false, true} {
+		k := newStuck()
+		k.goal, k.modeFail = "active", modeFail
+		h, sid := k.session(t)
+		if _, err := h.conn.SetSessionMode(t.Context(), &acp.SetSessionModeRequest{SessionID: acp.SessionID(sid), ModeID: "workspace-write"}); err != nil {
+			t.Fatal(err)
+		}
+		if resp := h.prompt(sid, "/compact"); resp.StopReason != acp.StopReasonEndTurn {
+			t.Errorf("stop %s", resp.StopReason)
+		}
+		want := strings.Replace(rescued, "fails", "fails, goal paused", 1) + ", goal active"
+		if modeFail {
+			want = strings.Replace(want, ", mode, goal active", "", 1)
+		}
+		if got := k.story(); got != want {
+			t.Errorf("the thread: %s", got)
+		}
+		sent := k.Calls("thread/settings/update")
+		if got, want := string(sent[len(sent)-1]), `{"approvalPolicy":"on-request","approvalsReviewer":"user","sandboxPolicy":{"excludeSlashTmp":false,"excludeTmpdirEnvVar":false,"networkAccess":false,"type":"workspaceWrite","writableRoots":[]},"threadId":"thr_1"}`; got != want {
+			t.Errorf("the mode sent: %s", got)
+		}
 	}
 }

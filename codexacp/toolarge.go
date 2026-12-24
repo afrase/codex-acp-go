@@ -166,6 +166,10 @@ func (s *session) withoutImages(t *turn, st settings) (end appserver.Turn, close
 		if lost != nil {
 			return end, closed, why, lost
 		}
+		if err := s.sendMode(); err != nil {
+			s.a.log.Warn("the thread has the sandbox of the user's config, and its goal stays paused", "session", s.id, "err", err)
+			return end, closed, why, nil
+		}
 	}
 	if goal && t.ctx.Err() == nil {
 		if err := s.a.call(t.ctx, "thread/goal/set", map[string]any{"threadId": s.id, "status": "active"}, nil); err != nil {
@@ -175,8 +179,9 @@ func (s *session) withoutImages(t *turn, st settings) (end appserver.Turn, close
 	return end, closed, why, nil
 }
 
-// asItWas opens the thread again as the session opened it. When that
-// doesn't work with the thread still loaded, Codex drops it first.
+// asItWas opens the thread again as the session opened it, in the
+// session's mode. When that doesn't work with the thread still loaded,
+// Codex drops the thread first.
 func (s *session) asItWas() error {
 	err := s.reopened(s.config)
 	if err != nil {
@@ -190,6 +195,17 @@ func (s *session) asItWas() error {
 		}
 	}
 	return err
+}
+
+// sendMode gives the thread the session's mode, which goes with a
+// prompt's turn/start: a thread opened again has the sandbox of the
+// user's config, and Codex would work toward a goal in that one.
+func (s *session) sendMode() error {
+	s.mu.Lock()
+	m, _ := modeByID(s.settings.mode)
+	s.mu.Unlock()
+	return s.a.call(s.a.ctx, "thread/settings/update", map[string]any{"threadId": s.id,
+		"approvalPolicy": m.approval, "approvalsReviewer": m.reviewer, "sandboxPolicy": m.sandbox}, nil)
 }
 
 // quiet takes a thread's notifications while it is opened again: the
