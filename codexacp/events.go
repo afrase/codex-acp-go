@@ -362,11 +362,19 @@ func textBlock(text string) acp.ContentBlock {
 // collapse is a title on one line.
 func collapse(title string) string { return strings.Join(strings.Fields(title), " ") }
 
+// remoteCompactWords is what Codex says before the error of a compaction OpenAI's
+// service was asked for.
+const remoteCompactWords = "Error running remote compact task: "
+
 // serviceMessage is a provider's JSON error as its message, and any other
 // text as it is: {"type":"error","status":4xx|5xx,"error":{"type":…,
 // "message":…}}, or the body of an HTTP error, which Codex passes on for
 // some statuses, {"error":{"type":…,"message":…}} and nothing beside it.
+// The words Codex puts before one of a compaction stay.
 func serviceMessage(text string) string {
+	if rest, ok := strings.CutPrefix(text, remoteCompactWords); ok {
+		return remoteCompactWords + serviceMessage(rest)
+	}
 	var body map[string]json.RawMessage
 	if json.Unmarshal([]byte(text), &body) != nil {
 		return text

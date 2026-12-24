@@ -315,14 +315,16 @@ func TestFailedTurns(t *testing.T) {
 	}
 }
 
-// Only a text that is exactly a service's JSON error reads as its message.
+// A service's JSON error reads as its message, alone or after the words
+// Codex puts before a compaction's.
 func TestServiceMessage(t *testing.T) {
 	const body = `{"error": {"message": "Too large.", "type": "invalid_request_error", "param": null, "code": "request_too_large"}}`
 	for _, c := range []struct{ text, want string }{
 		{body, "Too large."},
 		{"\n" + body + "\n", "Too large."},
 		{`{"type":"error","status":400,"error":{"type":"invalid_request_error","message":"Too large."}}`, "Too large."},
-		{"Error running remote compact task: " + body, ""},
+		{"Error running remote compact task: " + body, "Error running remote compact task: Too large."},
+		{"Error running remote compact task: stream disconnected", ""},
 		{body + " (retried)", ""},
 		{`{"error":{"message":"Too large.","type":"invalid_request_error"},"request_id":"req_1"}`, ""},
 		{`{"type":"error","error":{"type":"invalid_request_error","message":"Too large."}}`, ""},
