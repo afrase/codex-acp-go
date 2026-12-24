@@ -211,9 +211,8 @@ func TestImageNeedsAModelThatTakesIt(t *testing.T) {
 	}
 }
 
-// A turn Codex ended before turn/start's answer still ends the prompt; a
-// failed turn ends it too, its error shown as text, and a missing login
-// fails it as Authentication required.
+// A turn Codex ended before turn/start's answer still ends the prompt,
+// and a missing login fails it as Authentication required.
 func TestTurnEnds(t *testing.T) {
 	f := codex()
 	h := initialized(t, f)
@@ -231,24 +230,182 @@ func TestTurnEnds(t *testing.T) {
 		t.Errorf("ended before its answer: %v, %v", resp, err)
 	}
 	<-replied
-	failed := appservertest.TurnOf("turn_1", "failed")
-	failed["error"] = map[string]any{"message": "boom", "codexErrorInfo": "other"}
-	f.Turn("turn_1", "", note{Method: "error", Params: map[string]any{"threadId": "thr_1", "turnId": "turn_1", "willRetry": true, "error": map[string]any{"message": "retrying"}}},
-		note{Method: "error", Params: map[string]any{"threadId": "thr_1", "turnId": "turn_1", "willRetry": false,
-			"error": map[string]any{"message": `{"type":"error","status":503,"error":{"type":"server_error","message":"Overloaded"}}`}}},
-		note{Method: "turn/completed", Params: map[string]any{"threadId": "thr_1", "turn": failed}})
-	if resp, err := prompt(); err != nil || resp.StopReason != acp.StopReasonEndTurn {
-		t.Errorf("failed turn: %v, %v", resp, err)
-	}
-	if got := h.updates(); got != `{"sessionUpdate":"session_info_update","title":"go"}`+"\n"+`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Overloaded\n\n"}}` {
-		t.Errorf("updates %s", got)
-	}
 	unauthorized := appservertest.TurnOf("turn_1", "failed")
 	unauthorized["error"] = map[string]any{"message": "401", "codexErrorInfo": "unauthorized"}
 	f.Turn("turn_1", "", note{Method: "turn/completed", Params: map[string]any{"threadId": "thr_1", "turn": unauthorized}})
 	var e *acp.Error
 	if _, err := prompt(); !errors.As(err, &e) || e.Code != acp.ErrorCodeAuthenticationRequired {
 		t.Errorf("unauthorized turn: %v", err)
+	}
+}
+
+// A turn Codex ended with an error fails the prompt, which alone has
+// Codex's words; an error Codex retries shows nowhere, a spent limit's
+// words are also agent text, and another turn's error is only that.
+func TestFailedTurns(t *testing.T) {
+	const words = "stream disconnected before completion: failed to parse ResponseCompleted: missing field `total_tokens`"
+	failure := func(message, info string) map[string]any {
+		return map[string]any{"message": message, "codexErrorInfo": info, "additionalDetails": nil}
+	}
+	errorNote := func(turn string, retry bool, e map[string]any) note {
+		return note{Method: "error", Params: map[string]any{"threadId": "thr_1", "turnId": turn, "willRetry": retry, "error": e}}
+	}
+	ends := func(status any, e map[string]any) note {
+		turn := appservertest.TurnOf("turn_1", "")
+		turn["status"] = status
+		if e != nil {
+			turn["error"] = e
+		}
+		return note{Method: "turn/completed", Params: map[string]any{"threadId": "thr_1", "turn": turn}}
+	}
+	text := func(s string) string {
+		return `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"` + s + `\n\n"}}`
+	}
+	const titled = `{"sessionUpdate":"session_info_update","title":"go"}`
+	other := failure(words, "other")
+	details := `{"codexErrorInfo":"other","details":"` + words + `"}`
+	tokens := map[string]int{"total": 150, "input": 120, "cached": 20, "output": 30, "reasoning": 5}
+	limit := failure("You've hit your usage limit.", "usageLimitExceeded")
+	for _, c := range []struct {
+		name  string
+		notes []note
+		data  string // the error's data, "" for a prompt that ends end_turn
+		want  []string
+	}{
+		{"after retries", []note{errorNote("turn_1", true, failure("Reconnecting... 5/5", "other")), errorNote("turn_1", false, other), ends("failed", other)},
+			details, []string{titled}},
+		{"said by turn/completed alone", []note{ends("failed", other)}, details, []string{titled}},
+		{"turn/completed not decoded", []note{errorNote("turn_1", false, other), ends(map[string]any{"type": "failed"}, nil)}, details, []string{titled}},
+		{"interrupted by Codex", []note{ends("interrupted", other)}, details, []string{titled}},
+		{"with its tokens", []note{usageNote(tokens, tokens, nil), errorNote("turn_1", false, other), ends("failed", other)},
+			`{"codexErrorInfo":"other","details":"` + words + `","usage":{"totalTokens":150,"inputTokens":100,"outputTokens":30,"thoughtTokens":5,"cachedReadTokens":20,"cachedWriteTokens":0}}`,
+			[]string{titled}},
+		{"no reason", []note{ends("failed", nil)}, `{"details":"Codex ended the turn and gave no reason"}`, []string{titled}},
+		{"a service's JSON", []note{ends("failed", failure(`{"type":"error","status":503,"error":{"type":"server_error","message":"Overloaded"}}`, "other"))},
+			`{"codexErrorInfo":"other","details":"Overloaded"}`, []string{titled}},
+		{"a spent limit", []note{errorNote("turn_1", false, limit), ends("failed", limit)},
+			`{"codexErrorInfo":"usageLimitExceeded","message":"You've hit your usage limit."}`, []string{text("You've hit your usage limit.")}},
+		{"another turn's", []note{errorNote("turn_0", false, failure("boom", "other")), ends("completed", nil)}, "", []string{text("boom"), titled}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := codex()
+			f.Turn("turn_1", "", c.notes...)
+			h := initialized(t, f)
+			sid := h.session()
+			resp, err := h.conn.Prompt(t.Context(), &acp.PromptRequest{SessionID: acp.SessionID(sid), Prompt: []acp.ContentBlock{textBlock("go")}})
+			if c.data == "" {
+				if err != nil || resp.StopReason != acp.StopReasonEndTurn {
+					t.Errorf("prompt: %v, %v", resp, err)
+				}
+			} else if e, ok := errors.AsType[*acp.Error](err); !ok || e.Code != acp.ErrorCodeInternalError || string(e.Data) != c.data {
+				t.Errorf("prompt: %v, %v; want the data %s", resp, err, c.data)
+			}
+			if got, want := h.updates(), strings.Join(c.want, "\n"); got != want {
+				t.Errorf("updates\n%s\nwant\n%s", got, want)
+			}
+		})
+	}
+}
+
+// An error that comes before the prompt's turn has an id is the prompt's
+// only if it is that turn's: another turn's is agent text, and the prompt
+// ends as its own turn does.
+func TestErrorBeforeTurnID(t *testing.T) {
+	for _, c := range []struct{ name, turn, data, updates string }{
+		{"its own", "turn_1", `{"codexErrorInfo":"other","details":"boom"}`, `{"sessionUpdate":"session_info_update","title":"go"}`},
+		{"another turn's", "turn_0", "", `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"boom\n\n"}}` + "\n" + `{"sessionUpdate":"session_info_update","title":"go"}`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := codex()
+			h := initialized(t, f)
+			sid := h.session()
+			f.On("turn/start", func(json.RawMessage) (any, error) {
+				failed := appservertest.TurnOf(c.turn, "failed")
+				failed["error"] = map[string]any{"message": "boom", "codexErrorInfo": "other"}
+				f.Notify("error", map[string]any{"threadId": "thr_1", "turnId": c.turn, "willRetry": false, "error": failed["error"]})
+				f.Notify("turn/completed", map[string]any{"threadId": "thr_1", "turn": failed})
+				// Answered after what was sent before it is read: both came
+				// before the turn's id.
+				_, err := f.Ask(bounded(t), "test/sync", map[string]any{"threadId": "none"})
+				return map[string]any{"turn": appservertest.TurnOf("turn_1", "inProgress")}, err
+			})
+			f.Then("turn/start", func(json.RawMessage) {
+				f.Notify("turn/completed", map[string]any{"threadId": "thr_1", "turn": appservertest.TurnOf("turn_1", "completed")})
+			})
+			resp, err := h.conn.Prompt(bounded(t), &acp.PromptRequest{SessionID: acp.SessionID(sid), Prompt: []acp.ContentBlock{textBlock("go")}})
+			if c.data == "" {
+				if err != nil || resp.StopReason != acp.StopReasonEndTurn {
+					t.Errorf("prompt: %v, %v", resp, err)
+				}
+			} else if e, ok := errors.AsType[*acp.Error](err); !ok || string(e.Data) != c.data {
+				t.Errorf("prompt: %v, %v; want the data %s", resp, err, c.data)
+			}
+			if got := h.updates(); got != c.updates {
+				t.Errorf("updates\n%s\nwant\n%s", got, c.updates)
+			}
+		})
+	}
+}
+
+// A turn Codex runs by itself, toward a goal, that ends with an error
+// shows Codex's words as agent text; one that a cancel interrupted
+// doesn't.
+func TestAGoalsTurnFails(t *testing.T) {
+	f := goalCodex("complete")
+	h := initialized(t, f)
+	sid := h.session()
+	fails := func(id string, retry bool, words string) {
+		f.Notify("error", map[string]any{"threadId": "thr_1", "turnId": id, "willRetry": retry, "error": map[string]any{"message": words, "codexErrorInfo": "other"}})
+	}
+	ownTurn(t, f, "turn_2")
+	if err := h.conn.Cancel(t.Context(), &acp.CancelNotification{SessionID: acp.SessionID(sid)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Await(bounded(t), "turn/interrupt", 0); err != nil {
+		t.Fatal(err)
+	}
+	fails("turn_2", false, "stopped")
+	f.Notify("turn/completed", map[string]any{"threadId": "thr_1", "turn": appservertest.TurnOf("turn_2", "interrupted")})
+	ownTurn(t, f, "turn_3")
+	fails("turn_3", true, "Reconnecting... 1/5")
+	fails("turn_3", false, "boom")
+	want := `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"boom\n\n"}}`
+	if got := h.waitUpdates(1); got != want {
+		t.Errorf("updates\n%s\nwant\n%s", got, want)
+	}
+}
+
+// A prompt the client cancelled ends cancelled, though its turn failed as
+// the cancel came.
+func TestCancelOfAFailingTurn(t *testing.T) {
+	f := codex()
+	f.Turn("turn_1", "")
+	f.On("turn/interrupt", appservertest.Reply(map[string]any{}))
+	f.Then("turn/interrupt", func(json.RawMessage) {
+		failed := appservertest.TurnOf("turn_1", "failed")
+		failed["error"] = map[string]any{"message": "boom", "codexErrorInfo": "other"}
+		f.Notify("error", map[string]any{"threadId": "thr_1", "turnId": "turn_1", "willRetry": false, "error": failed["error"]})
+		f.Notify("turn/completed", map[string]any{"threadId": "thr_1", "turn": failed})
+	})
+	h := initialized(t, f)
+	sid := h.session()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		resp, err := h.conn.Prompt(context.Background(), &acp.PromptRequest{SessionID: acp.SessionID(sid), Prompt: []acp.ContentBlock{textBlock("go")}})
+		if err != nil || resp.StopReason != acp.StopReasonCancelled {
+			t.Errorf("prompt: %v, %v", resp, err)
+		}
+	}()
+	if _, err := f.Await(t.Context(), "turn/start", 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.conn.Cancel(t.Context(), &acp.CancelNotification{SessionID: acp.SessionID(sid)}); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	if got := h.updates(); got != "" {
+		t.Errorf("updates %s", got)
 	}
 }
 

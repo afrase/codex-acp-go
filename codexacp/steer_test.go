@@ -64,3 +64,24 @@ func TestSteering(t *testing.T) {
 	}
 	release <- struct{}{}
 }
+
+// A turn a steered message started that Codex ended with an error shows
+// Codex's words as agent text: no prompt of the client's fails with them.
+func TestSteeredTurnFails(t *testing.T) {
+	f := codex()
+	failed := appservertest.TurnOf("turn_1", "failed")
+	failed["error"] = map[string]any{"message": "boom", "codexErrorInfo": "other"}
+	f.Turn("turn_1", "", note{Method: "turn/completed", Params: map[string]any{"threadId": "thr_1", "turn": failed}})
+	h := initialized(t, f)
+	sid := h.session()
+	var resp steering.Response
+	err := h.conn.Call(t.Context(), steering.Method, steering.Request[acp.ContentBlock]{SessionID: sid, Prompt: []acp.ContentBlock{textBlock("next")}}, &resp)
+	if err != nil || resp.Outcome != steering.StartedNewTurn {
+		t.Fatalf("steer: %v, %v", resp, err)
+	}
+	want := `{"sessionUpdate":"session_info_update","title":"next"}` + "\n" +
+		`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"boom\n\n"}}`
+	if got := h.waitUpdates(2); got != want {
+		t.Errorf("updates\n%s\nwant\n%s", got, want)
+	}
+}

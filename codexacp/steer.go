@@ -71,6 +71,9 @@ func (a *agent) steer(ctx context.Context, req *steering.Request[acp.ContentBloc
 		_, err := a.prompt(a.ctx, seq, &acp.PromptRequest{SessionID: acp.SessionID(s.id), Prompt: req.Prompt})
 		if err != nil {
 			a.log.Warn("steered turn failed", "session", s.id, "err", err)
+			if words := codexWords(err); words != "" { // no prompt of the client's fails with them
+				s.update(chunk("agent_message_chunk", "", words+"\n\n"))
+			}
 		}
 	}()
 	return &steering.Response{Outcome: steering.StartedNewTurn}, nil

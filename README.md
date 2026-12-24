@@ -217,12 +217,17 @@ ids, the modes, config options and permission options, the
 Codex as `Internal error` with Codex's words in `data.details`. The code
 is written new in Go.
 
-It departs in two places:
+It departs in three places:
 
 - With no turn running, a steer answers `promptRequired` to a client that
   asks for it; codex-acp starts a turn for every client.
 - Codex's to-do plan goes as a `plan` update to every client; codex-acp
   sends it only to clients that declare plans.
+- A turn Codex ends with an error (once its own retries are spent) fails
+  the prompt, as `Internal error` with Codex's words in `data.details`
+  and the turn's tokens in `data.usage` (ACP's `Usage`); codex-acp sends
+  the words as agent text and ends the turn as if it were done, unless the
+  client is JetBrains AIR.
 
 As codex-acp does, each session opens its folder as a trusted project, so
 the folder's `.codex/config.toml` applies: whatever it sets, such as the

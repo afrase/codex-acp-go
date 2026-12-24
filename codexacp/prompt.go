@@ -1,6 +1,7 @@
 package codexacp
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"math"
@@ -40,10 +41,12 @@ type turn struct {
 
 	mu        sync.Mutex
 	id        string
-	cancelled bool                      // the client cancelled it
-	ended     chan appserver.Turn       // turn/completed's turn
-	early     map[string]appserver.Turn // turns completed before their id was known
-	failure   error                     // what the prompt fails with, from an error notification
+	cancelled bool                          // the client cancelled it
+	ended     chan appserver.Turn           // turn/completed's turn
+	early     map[string]appserver.Turn     // turns completed before their id was known
+	failure   error                         // what the prompt fails with, from an error notification: a missing login or a spent limit
+	codexErr  *appserver.TurnError          // any other error Codex ended the turn with
+	earlyErrs []appserver.ErrorNotification // errors that ended a turn, before the id was known
 	usage     tokens
 }
 
@@ -146,9 +149,10 @@ func (a *agent) prompt(ctx context.Context, seq uint64, req *acp.PromptRequest) 
 	}
 	t.mu.Lock()
 	cancelled, failure, usage := t.cancelled, t.failure, t.usage.used()
+	codexErr := cmp.Or(t.codexErr, end.Error)
 	t.mu.Unlock()
 	switch {
-	case closed || end.Status == "interrupted" || cancelled:
+	case closed || cancelled || end.Status == "interrupted" && codexErr == nil:
 		return &acp.PromptResponse{StopReason: acp.StopReasonCancelled, Usage: usage}, nil
 	case end.Status == "failed" && end.Error.ErrorInfo() == "unauthorized":
 		return nil, &acp.Error{Code: acp.ErrorCodeAuthenticationRequired, Message: "Authentication required"}
@@ -157,6 +161,9 @@ func (a *agent) prompt(ctx context.Context, seq uint64, req *acp.PromptRequest) 
 	}
 	s.commands(ctx, true) // a turn may have added a skill
 	s.promptTitle(req.Prompt)
+	if end.Status == "failed" || codexErr != nil {
+		return nil, failedTurn(codexErr, usage)
+	}
 	return &acp.PromptResponse{StopReason: acp.StopReasonEndTurn, Usage: usage}, nil
 }
 
@@ -272,8 +279,8 @@ func (s *session) promptTitle(prompt []acp.ContentBlock) {
 }
 
 // started records the turn's id from turn/start's answer or turn/started,
-// and ends it if Codex said it ended first; a turn cancelled before its
-// id was known is interrupted now.
+// takes the errors that came before it, and ends the turn if Codex said it
+// ended first; a turn cancelled before its id was known is interrupted now.
 func (s *session) started(t *turn, id string) {
 	t.mu.Lock()
 	if t.id != "" || id == "" {
@@ -284,7 +291,12 @@ func (s *session) started(t *turn, id string) {
 	close(t.known)
 	cancelled := t.cancelled
 	end, early := t.early[id]
+	errs := t.earlyErrs
+	t.earlyErrs = nil
 	t.mu.Unlock()
+	for _, n := range errs {
+		s.finalError(t, n)
+	}
 	if early {
 		t.ended <- end
 		return

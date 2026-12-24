@@ -1,6 +1,7 @@
 package codexacp
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -108,13 +109,21 @@ func errorDetails(err error) string {
 	if !ok {
 		return ""
 	}
+	return cmp.Or(codexWords(err), e.Message)
+}
+
+// codexWords is what an error has in data.details, Codex's own words
+// (clientError, failedTurn), or "".
+func codexWords(err error) string {
+	e, ok := errors.AsType[*acp.Error](err)
+	if !ok {
+		return ""
+	}
 	var d struct {
 		Details string `json:"details"`
 	}
-	if json.Unmarshal(e.Data, &d) == nil && d.Details != "" {
-		return d.Details
-	}
-	return e.Message
+	_ = json.Unmarshal(e.Data, &d)
+	return d.Details
 }
 
 // letGo unsubscribes from a thread whose session failed to open, even

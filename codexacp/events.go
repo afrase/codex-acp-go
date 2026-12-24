@@ -201,18 +201,31 @@ func (s *session) unthreaded(method string, params json.RawMessage) {
 }
 
 // turnError takes an error notification. One Codex retries is only
-// logged; one that ends the running turn is shown as agent text, and a
-// missing login or a spent limit fails the prompt.
+// logged, as is one of a turn that was interrupted; one that ended a turn
+// Codex ran by itself, toward a goal, is agent text, as no prompt fails
+// with it.
 func (s *session) turnError(params json.RawMessage) {
 	var n appserver.ErrorNotification
 	if !s.decode("error", params, &n) {
 		return
 	}
 	t := s.running()
-	if n.WillRetry || t == nil {
+	switch {
+	case n.WillRetry || t == nil && s.interrupted(n.TurnID):
 		s.a.log.Debug("codex error", "session", s.id, "retry", n.WillRetry)
-		return
+	case t == nil:
+		s.errorText(n.Error)
+	default:
+		s.finalError(t, n)
 	}
+}
+
+// finalError takes an error that ended a turn while the prompt's, t, runs.
+// The prompt's own fails the prompt, which alone has Codex's words
+// (failedTurn), but for a spent limit's, which are also agent text, as
+// codex-acp has them. Another turn's is agent text; one that comes before
+// t's id is known waits for it (started).
+func (s *session) finalError(t *turn, n appserver.ErrorNotification) {
 	switch n.Error.ErrorInfo() {
 	case "unauthorized":
 		t.fail(&acp.Error{Code: acp.ErrorCodeAuthenticationRequired, Message: "Authentication required"})
@@ -220,14 +233,54 @@ func (s *session) turnError(params json.RawMessage) {
 	case "usageLimitExceeded":
 		data := raw(map[string]any{"message": n.Error.Message, "codexErrorInfo": n.Error.CodexErrorInfo})
 		t.fail(&acp.Error{Code: acp.ErrorCodeInternalError, Message: "Internal error", Data: data})
+	default:
+		if t.keepError(n) {
+			return
+		}
 	}
-	s.update(chunk("agent_message_chunk", "", serviceMessage(n.Error.Message)+"\n\n"))
+	s.errorText(n.Error)
+}
+
+// keepError keeps n for the prompt if it is its turn's, or may be: the
+// turn's id isn't known yet.
+func (t *turn) keepError(n appserver.ErrorNotification) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	switch t.id {
+	case n.TurnID:
+		t.codexErr = &n.Error
+	case "":
+		t.earlyErrs = append(t.earlyErrs, n)
+	default:
+		return false
+	}
+	return true
+}
+
+// errorText shows Codex's words for e as agent text.
+func (s *session) errorText(e appserver.TurnError) {
+	s.update(chunk("agent_message_chunk", "", serviceMessage(e.Message)+"\n\n"))
 }
 
 func (t *turn) fail(err error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.failure = err
+}
+
+// failedTurn is what a prompt whose turn Codex ended with e fails with:
+// Internal error, Codex's words in data.details, as an app-server call's
+// error has them (clientError), and in data.usage the tokens the turn
+// used, if known, which a prompt that fails has no other place for.
+func failedTurn(e *appserver.TurnError, usage *acp.Usage) error {
+	data := map[string]any{"details": "Codex ended the turn and gave no reason"}
+	if e != nil && e.Message != "" {
+		data = map[string]any{"details": serviceMessage(e.Message), "codexErrorInfo": e.CodexErrorInfo}
+	}
+	if usage != nil {
+		data["usage"] = usage
+	}
+	return &acp.Error{Code: acp.ErrorCodeInternalError, Message: "Internal error", Data: raw(data)}
 }
 
 // tokenUsage takes the thread's token counts: the context's use (the last

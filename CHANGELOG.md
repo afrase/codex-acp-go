@@ -2,6 +2,13 @@
 
 All notable changes to this module. It follows [Semantic Versioning](https://semver.org); until 1.0, a minor version may change the API.
 
+## Unreleased
+
+No API change.
+
+- `codexacp`: a turn Codex ends with an error fails the prompt: `Internal error`, with Codex's words in `data.details`, its `codexErrorInfo`, and in `data.usage` the tokens the turn used, as a prompt's answer has them in `usage`. The words went as agent text and the prompt ended `end_turn`, so a client showed a turn that died in the middle of its work as one the agent had finished. The words are no longer agent text, except for a turn that isn't a prompt's, such as one a steered message started, which has no prompt to fail. An error Codex retries is still only logged, a missing login and a spent limit fail the prompt as before, and a prompt the client cancelled ends cancelled. codex-acp still sends the words as text to clients other than JetBrains AIR.
+- `codexacp`: a turn Codex runs by itself, toward a goal, that ends with an error shows Codex's words as agent text, where it stopped without a word. One a cancel interrupted still shows nothing.
+
 ## v0.4.3 (2026-12-22)
 
 No API change.
