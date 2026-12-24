@@ -53,6 +53,57 @@ func TestFork(t *testing.T) {
 	}
 }
 
+// Codex cuts a thread only after a whole turn, so a fork at a message
+// another was steered in after, in its turn, is refused with words that
+// say where to go back to; the end of any turn is a fork point, one that
+// failed or was interrupted too. In either history mode.
+func TestForkInsideATurn(t *testing.T) {
+	type item struct{ turn, id, kind string }
+	history := []item{{"turn_1", "u_1", "userMessage"}, {"turn_1", "a_1", "agentMessage"}, {"turn_1", "u_2", "userMessage"}, {"turn_1", "a_2", "agentMessage"},
+		{"turn_2", "u_3", "userMessage"}, {"turn_2", "a_3", "agentMessage"}}
+	for _, mode := range []string{"paginated", "legacy"} {
+		t.Run(mode, func(t *testing.T) {
+			f := codex()
+			thread := appservertest.Thread("thr_1", "/w/proj")
+			thread["historyMode"] = mode
+			entries, first, second := []any{}, []any{}, []any{}
+			for _, it := range history {
+				i := map[string]any{"type": it.kind, "id": it.id, "text": "a", "content": []any{}}
+				entries = append(entries, map[string]any{"turnId": it.turn, "item": i})
+				if it.turn == "turn_1" {
+					first = append(first, i)
+				} else {
+					second = append(second, i)
+				}
+			}
+			if mode == "legacy" {
+				one, two := appservertest.TurnOf("turn_1", "completed"), appservertest.TurnOf("turn_2", "failed")
+				one["items"], two["items"] = first, second
+				thread["turns"] = []any{one, two}
+			}
+			f.On("thread/fork", appservertest.Reply(appservertest.Opened(appservertest.Thread("thr_9", "/w/proj"))))
+			f.On("thread/read", appservertest.Reply(map[string]any{"thread": thread}))
+			f.On("thread/items/list", appservertest.Reply(map[string]any{"data": entries, "nextCursor": nil}))
+			h := initialized(t, f)
+			for id, turn := range map[string]string{"u_1": "", "a_1": "", "a_1:segment:1": "", "u_2": "turn_1", "a_2": "turn_1", "a_3": "turn_2"} {
+				before := len(f.Calls("thread/fork"))
+				_, err := h.conn.ForkSession(t.Context(), &acp.ForkSessionRequest{SessionID: "thr_1", Cwd: "/w/proj",
+					Meta: map[string]any{"jetbrains": map[string]any{"air": map[string]any{"fork": map[string]any{"version": 1, "messageId": id}}}}})
+				calls := f.Calls("thread/fork")[before:]
+				if turn != "" {
+					if err != nil || len(calls) != 1 || field(t, calls[0], "lastTurnId") != `"`+turn+`"` {
+						t.Errorf("fork at %s: %v, %s", id, err, calls)
+					}
+					continue
+				}
+				if e, ok := errors.AsType[*acp.Error](err); !ok || e.Code != acp.ErrorCodeInvalidParams || !strings.Contains(e.Message, "Go back to the message that started the turn") || len(calls) != 0 {
+					t.Errorf("fork at %s inside a turn: %v, %s", id, err, calls)
+				}
+			}
+		})
+	}
+}
+
 // A fork of a titled thread keeps the title its chat had: its next
 // prompt sends none, whether the fork has Codex's name, a prompt (Codex's
 // preview), or comes from a titled session here. A fork of an untitled

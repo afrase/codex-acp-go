@@ -2,8 +2,10 @@ package codexacp
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,7 +18,9 @@ import (
 // folder (so a move needs no copy), all of it or, with
 // _meta.jetbrains.air.fork {version: 1, messageId}, up to the end of the
 // turn that has the message, as codex-acp forks for any client. The fork
-// replays nothing.
+// replays nothing. Codex can't cut a turn, so a message with one steered
+// in after it is refused: the fork would keep what the client shows as
+// cut.
 func (a *agent) ForkSession(ctx context.Context, req *acp.ForkSessionRequest) (*acp.ForkSessionResponse, error) {
 	last, err := a.forkTurn(ctx, string(req.SessionID), req.Meta)
 	if err != nil {
@@ -65,7 +69,8 @@ var segment = regexp.MustCompile(`:segment:\d+$`)
 
 // forkTurn is the turn a fork ends with, from the fork point in meta: the
 // turn of the thread that has the message (its id, or its id without a
-// ":segment:N" suffix); "" for no fork point.
+// ":segment:N" suffix); "" for no fork point. It is Invalid params when a
+// user's message follows in the same turn.
 func (a *agent) forkTurn(ctx context.Context, thread string, meta map[string]any) (string, error) {
 	jb, _ := meta["jetbrains"].(map[string]any)
 	air, _ := jb["air"].(map[string]any)
@@ -77,22 +82,40 @@ func (a *agent) forkTurn(ctx context.Context, thread string, meta map[string]any
 	if id = strings.TrimSpace(id); id == "" {
 		return "", invalidParams("AIR fork messageId must be a non-empty string")
 	}
-	turns, err := a.turnsOf(ctx, thread)
+	items, err := a.itemsOf(ctx, thread)
 	if err != nil {
 		return "", err
 	}
 	for _, candidate := range []string{id, segment.ReplaceAllString(id, "")} {
-		if t, ok := turns[candidate]; ok {
-			return t, nil
+		at := slices.IndexFunc(items, func(it turnItem) bool { return it.id == candidate })
+		if at < 0 {
+			continue
 		}
+		turn := items[at].turn
+		if slices.ContainsFunc(items[at+1:], func(it turnItem) bool { return it.user && it.turn == turn }) {
+			return "", &acp.Error{Code: acp.ErrorCodeInvalidParams, Data: raw(map[string]any{"messageId": id}),
+				Message: "Codex can only go back to the start of a turn, and this message was sent while it was working. Go back to the message that started the turn."}
+		}
+		return turn, nil
 	}
 	return "", &acp.Error{Code: acp.ErrorCodeInvalidParams, Message: "Fork point message " + id + " was not found in session " + thread,
 		Data: raw(map[string]any{"messageId": id})}
 }
 
-// turnsOf is the turn of each of the thread's items, by item id.
-func (a *agent) turnsOf(ctx context.Context, thread string) (map[string]string, error) {
-	out := map[string]string{}
+// turnItem is an item of a thread: its id, its turn's, and whether it is
+// a user's message.
+type turnItem struct {
+	id, turn string
+	user     bool
+}
+
+// itemsOf is the thread's items, oldest first.
+func (a *agent) itemsOf(ctx context.Context, thread string) ([]turnItem, error) {
+	var out []turnItem
+	add := func(turn string, b json.RawMessage) {
+		it, _ := appserver.DecodeItem(b) // its id is read even when the rest isn't
+		out = append(out, turnItem{id: it.ID, turn: turn, user: it.Type == "userMessage"})
+	}
 	var read appserver.ThreadReadResponse
 	if err := a.call(ctx, "thread/read", appserver.ThreadReadParams{ThreadID: thread}, &read); err != nil {
 		return nil, err
@@ -103,8 +126,7 @@ func (a *agent) turnsOf(ctx context.Context, thread string) (map[string]string, 
 		}
 		for _, t := range read.Thread.Turns {
 			for _, b := range t.Items {
-				it, _ := appserver.DecodeItem(b) // its id is read even when the rest isn't
-				out[it.ID] = t.ID
+				add(t.ID, b)
 			}
 		}
 		return out, nil
@@ -117,8 +139,7 @@ func (a *agent) turnsOf(ctx context.Context, thread string) (map[string]string, 
 			return nil, err
 		}
 		for _, e := range page.Data {
-			it, _ := appserver.DecodeItem(e.Item)
-			out[it.ID] = e.TurnID
+			add(e.TurnID, e.Item)
 		}
 		if page.NextCursor == nil || *page.NextCursor == "" || seen[*page.NextCursor] {
 			return out, nil
