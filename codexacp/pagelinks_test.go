@@ -20,7 +20,7 @@ func visual(body string) string { return pageOpen + body + pageClose }
 // reference to a page is a link, and all other text is as it came.
 func TestPageLinks(t *testing.T) {
 	cake := visual(`{"path":"/w/bakery/cake.html"}`)
-	const link = "[cake.html](</w/bakery/cake.html>)"
+	const link = `[cake\.html](</w/bakery/cake.html>)`
 	long := func(n int) string { // a reference whose opening mark and JSON are n bytes
 		const head, tail = `{"path":"/w/`, `"}`
 		return visual(head + strings.Repeat("a", n-len(pageOpen)-len(head)-len(tail)) + tail)
@@ -31,21 +31,23 @@ func TestPageLinks(t *testing.T) {
 		{"empty", "", ""},
 		{"file name", "Here it is:\n" + cake + "\nEnjoy.", "Here it is:\n" + link + "\nEnjoy."},
 		{"title", visual(`{"path":"/w/cake.html","title":"The cake"}`), "[The cake](</w/cake.html>)"},
-		{"blank title", visual(`{"path":"/w/cake.html","title":" "}`), "[cake.html](</w/cake.html>)"},
+		{"blank title", visual(`{"path":"/w/cake.html","title":" "}`), `[cake\.html](</w/cake.html>)`},
 		{"wide", visual(`{"mode":"wide", "path":"/w/cake.html","title":"The cake"}`), "[The cake](</w/cake.html>)"},
-		{"two", cake + "\n\n" + visual(`{"path":"/w/garden.html"}`) + "\n", link + "\n\n[garden.html](</w/garden.html>)\n"},
+		{"two", cake + "\n\n" + visual(`{"path":"/w/garden.html"}`) + "\n", link + "\n\n[garden\\.html](</w/garden.html>)\n"},
 		{"two on a line", cake + cake, link + link},
 		{"spaces and brackets", visual(`{"path":"/w/My garden (new) [2]/a <b>.html"}`),
-			`[a \<b\>.html](</w/My garden (new) [2]/a %3Cb%3E.html>)`},
+			`[a \<b\>\.html](</w/My garden (new) [2]/a %3Cb%3E.html>)`},
 		{"path like an address", visual(`{"path":"/w/50% off #1? a&amp;b\\c.html","title":"Sale"}`),
 			"[Sale](</w/50%25 off %231%3F a%26amp;b%5Cc.html>)"},
-		{"line break in the path", visual(`{"path":"/w/a\nb.html"}`), "[a b.html](</w/a%0Ab.html>)"},
-		{"letters past ASCII", visual(`{"path":"/w/jardín/crème brûlée.html"}`), "[crème brûlée.html](</w/jardín/crème brûlée.html>)"},
+		{"line break in the path", visual(`{"path":"/w/a\nb.html"}`), `[a b\.html](</w/a%0Ab.html>)`},
+		{"letters past ASCII", visual(`{"path":"/w/jardín/crème brûlée.html"}`), `[crème brûlée\.html](</w/jardín/crème brûlée.html>)`},
 		{"title like Markdown", visual(`{"path":"/w/a.html","title":"*Cake*\n[1](x) \\ _a_ ` + "`b`" + ` ~c~ &lt; $d$"}`),
 			`[\*Cake\* \[1\](x) \\ \_a\_ ` + "\\`b\\`" + ` \~c\~ \&lt; \$d\$](</w/a.html>)`},
-		{"relative path", visual(`{"path":"pages/cake.html"}`), "[cake.html](<pages/cake.html>)"},
-		{"relative path like a scheme", visual(`{"path":"cakes:all.html"}`), "[cakes:all.html](<./cakes:all.html>)"},
-		{"Windows path", visual(`{"path":"C:\\garden\\bed 1.html"}`), "[bed 1.html](<file:///C:/garden/bed 1.html>)"},
+		{"title like an address", visual(`{"path":"/w/a.html","title":"Visits to www.bakery.example, a@bakery.example"}`),
+			`[Visits to www\.bakery\.example, a@bakery\.example](</w/a.html>)`},
+		{"relative path", visual(`{"path":"pages/cake.html"}`), `[cake\.html](<pages/cake.html>)`},
+		{"relative path like a scheme", visual(`{"path":"cakes:all.html"}`), `[cakes:all\.html](<./cakes:all.html>)`},
+		{"Windows path", visual(`{"path":"C:\\garden\\bed 1.html"}`), `[bed 1\.html](<file:///C:/garden/bed 1.html>)`},
 		{"after an exclamation mark", "Done!" + cake, "Done! " + link},
 		{"in a list and a quote", "1. " + cake + "\n> " + cake, "1. " + link + "\n> " + link},
 		{"after a code span", "See `a` and ``b`c``: " + cake, "See `a` and ``b`c``: " + link},
@@ -107,7 +109,7 @@ func TestPageLinksHold(t *testing.T) {
 	for _, step := range []struct{ piece, want string }{
 		{"Look:\n\uE200vis", "Look:\n"},
 		{"ualize\uE202{\"path\":", ""},
-		{"\"/w/cake.html\"}\uE201 ok", "[cake.html](</w/cake.html>) ok"},
+		{"\"/w/cake.html\"}\uE201 ok", `[cake\.html](</w/cake.html>) ok`},
 		{"\uE200", ""},
 		{"cite", "\uE200cite"},
 		{pageOpen + "{", ""},
@@ -146,7 +148,7 @@ func said(t *testing.T, updates, id string) string {
 func TestPageLiveAndLoaded(t *testing.T) {
 	text := "Two pages:\n" + visual(`{"path":"/w/bakery/cake.html","title":"The cake","mode":"wide"}`) + "\n\n" +
 		visual(`{"path":"/w/garden/bed 1.html"}`) + "\n```\n" + visual(`{"path":"/w/a.html"}`) + "\n```\n" + pageOpen + `{"path"`
-	want := "Two pages:\n[The cake](</w/bakery/cake.html>)\n\n[bed 1.html](</w/garden/bed 1.html>)\n```\n" + visual(`{"path":"/w/a.html"}`) + "\n```\n" + pageOpen + `{"path"`
+	want := "Two pages:\n[The cake](</w/bakery/cake.html>)\n\n[bed 1\\.html](</w/garden/bed 1.html>)\n```\n" + visual(`{"path":"/w/a.html"}`) + "\n```\n" + pageOpen + `{"path"`
 	message := map[string]any{"type": "agentMessage", "id": "msg_1", "text": text}
 	notes := []note{itemNote("item/started", map[string]any{"type": "agentMessage", "id": "msg_1", "text": ""})}
 	for _, r := range text {
@@ -305,7 +307,7 @@ func TestWarningInsideAPage(t *testing.T) {
 		delta("item/agentMessage/delta", "msg_1", pageOpen+`{"path":"/w/`),
 		note{Method: "warning", Params: map[string]any{"threadId": "thr_1", "message": "Low on flour"}},
 		delta("item/agentMessage/delta", "msg_1", `cake.html"}`+pageClose))
-	if text := said(t, got, "msg_1"); text != "[cake.html](</w/cake.html>)" || said(t, got, "") != "Warning: Low on flour\n\n" {
+	if text := said(t, got, "msg_1"); text != `[cake\.html](</w/cake.html>)` || said(t, got, "") != "Warning: Low on flour\n\n" {
 		t.Errorf("updates\n%s", got)
 	}
 }

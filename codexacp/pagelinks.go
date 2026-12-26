@@ -206,9 +206,11 @@ func pageLink(body string) string {
 
 var windowsPath = regexp.MustCompile(`^[A-Za-z]:[\\/]`)
 
-// linkText escapes what Markdown would read in a link's text.
+// linkText escapes what Markdown would read in a link's text. The dot too:
+// a client may make a link of its own out of a file's name or an address in
+// plain text, and inside this link that one would take the click.
 var linkText = strings.NewReplacer(`\`, `\\`, "`", "\\`", "*", `\*`, "_", `\_`, "[", `\[`, "]", `\]`,
-	"<", `\<`, ">", `\>`, "&", `\&`, "~", `\~`, "|", `\|`, "$", `\$`)
+	"<", `\<`, ">", `\>`, "&", `\&`, "~", `\~`, "|", `\|`, "$", `\$`, ".", `\.`)
 
 // linkPath escapes what doesn't stand for itself in a link's destination
 // in angle brackets: what ends it, and what an address or Markdown reads
