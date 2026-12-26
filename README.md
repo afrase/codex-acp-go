@@ -179,7 +179,7 @@ func main() {
 | Steering | A message sent during a turn joins it (`_session/steering`), except during a `/compact`, which it follows as a prompt. With no turn running, it answers `promptRequired` when the client asks for that, or starts a turn. |
 | Modes | Read-only, Workspace access, Auto review (the default) and Full access, as codex-acp has them. |
 | Config options | Mode, collaboration mode (Default, Plan), model, and reasoning effort for a model that has levels. Under a model provider other than OpenAI, the models offered are the ones Codex lists for that provider (from a model catalog, or listed by the provider) when they include the one `config.toml` names, else that model alone. |
-| Turn output | Text and thoughts, streamed. Codex's to-do plan as a plan. Usage and the context window. The session's title. Codex's warnings, as text. |
+| Turn output | Text and thoughts, streamed. A page the model names by Codex's visualize skill, as a Markdown link to its file (see [below](#how-it-relates-to-codex-acp)). Codex's to-do plan as a plan. Usage and the context window. The session's title. Codex's warnings, as text. |
 | Tool calls | Commands, with their output streamed (`_meta.terminal_output_delta`, `_meta.terminal_exit`). File edits, as diffs. MCP tool calls. Web search. Image views. Compaction. Subagent calls, as plain calls. |
 | Permissions | Every approval Codex asks for in an open session goes to the client: commands (with Codex's own choices, such as "don't ask again" for a command prefix), file edits, and MCP tool approvals. A subagent's approvals go to the session whose turn started it, as codex-acp sends them, with the edit's diffs or the MCP call's title and input, as its calls aren't shown. The agent never allows anything itself. |
 | Questions | A plan-mode question (`request_user_input`) as a form, each answer with an optional note, if the client takes form elicitation. An MCP server's form too. A subagent's, in the session whose turn started it. |
@@ -219,7 +219,7 @@ ids, the modes, config options and permission options, the
 Codex as `Internal error` with Codex's words in `data.details`. The code
 is written new in Go.
 
-It departs in three places:
+It departs in four places:
 
 - With no turn running, a steer answers `promptRequired` to a client that
   asks for it; codex-acp starts a turn for every client.
@@ -230,6 +230,11 @@ It departs in three places:
   and the turn's tokens in `data.usage` (ACP's `Usage`); codex-acp sends
   the words as agent text and ends the turn as if it were done, unless the
   client is JetBrains AIR.
+- A page made with Codex's visualize skill comes as a Markdown link,
+  `[title](</path/to/page.html>)`, live and on a load. The model names it
+  by a content reference only OpenAI's desktop app can show (private
+  characters around a JSON object). Other kinds of reference, one that
+  doesn't read, and one in a code block come as Codex gives them.
 
 As codex-acp does, each session opens its folder as a trusted project, so
 the folder's `.codex/config.toml` applies: whatever it sets, such as the

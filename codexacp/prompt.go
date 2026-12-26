@@ -175,11 +175,13 @@ func (s *session) turnEnd(ctx context.Context, t *turn) (end appserver.Turn, clo
 	case end = <-t.ended:
 	case <-ctx.Done():
 		s.withdraw(ctx, t)
+		s.release()
 		return end, false, ctx.Err()
 	case <-t.gone: // closed mid-turn (interrupted first): cancelled, as codex-acp ends it
 		closed = true
 	case <-t.late:
 		s.a.log.Warn("an interrupted turn didn't end: the prompt ends cancelled", "session", s.id, "after", s.a.grace)
+		s.release()
 		closed = true
 	}
 	return end, closed, nil
@@ -313,6 +315,7 @@ func (s *session) unreadStart(ctx context.Context, t *turn, answer json.RawMessa
 	case <-t.gone:
 	case <-ctx.Done():
 	}
+	s.release()
 	return &acp.Error{Code: acp.ErrorCodeInternalError, Message: "Internal error", Data: raw(map[string]any{"details": "Codex's answer to turn/start couldn't be read"})}
 }
 
@@ -555,6 +558,7 @@ func (s *session) interrupted(id string) bool {
 // end ends the session's prompt, if one runs, and the prompts waiting:
 // the session closed or was opened again, or the agent stopped.
 func (s *session) end(error) {
+	s.release()
 	s.mu.Lock()
 	s.closeLocked()
 	t := s.turn
