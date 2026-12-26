@@ -2,7 +2,7 @@
 
 All notable changes to this module. It follows [Semantic Versioning](https://semver.org); until 1.0, a minor version may change the API.
 
-## Unreleased
+## v0.7.0 (2026-12-26)
 
 No API change.
 
