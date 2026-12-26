@@ -2,6 +2,12 @@
 
 All notable changes to this module. It follows [Semantic Versioning](https://semver.org); until 1.0, a minor version may change the API.
 
+## v0.7.0 (2026-12-26)
+
+No API change.
+
+- `codexacp`: a page the model makes with Codex's visualize skill is a Markdown link to its file, by its title or else the file's name: `[The cake](</w/bakery/cake.html>)`. The model names such a page by a content reference (U+E200, `visualize`, U+E202, a JSON object, U+E201), which OpenAI's desktop app shows as the page and any other client showed as boxes and JSON. A load gives the same text as the live message. While a message streams, text from U+E200 on is held back until it is known what it is: to the reference's end, the line's end or 8 KB at most. What is held is told as it came when the message, the turn or the session ends first. References of other kinds, ones that don't read, and ones in a fenced code block or a code span stay as they are. A client that compares a load by text with a copy it saved before this version sees a difference in such messages.
+
 ## v0.6.0 (2026-12-24)
 
 No API change.

@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -122,10 +124,7 @@ func (a *agent) stop() {
 	a.mu.Lock()
 	a.stopping = true
 	server, proc := a.server, a.proc
-	open := make([]*session, 0, len(a.sessions))
-	for _, s := range a.sessions {
-		open = append(open, s)
-	}
+	open := slices.Collect(maps.Values(a.sessions))
 	a.mu.Unlock()
 	for _, s := range open {
 		s.end(errors.New("the agent stopped"))
@@ -184,9 +183,21 @@ func (a *agent) startServer(ctx context.Context, info *acp.Implementation) error
 				a.exited = fmt.Errorf("codexacp: codex app-server exited (%s)", said)
 			}
 		}
+		open := slices.Collect(maps.Values(a.sessions))
 		a.mu.Unlock()
 		if !stopping {
 			a.log.Warn("codex app-server exited", "said", proc.Said())
+			told := make(chan struct{})
+			go func() {
+				defer close(told)
+				for _, s := range open {
+					s.release()
+				}
+			}()
+			select {
+			case <-told:
+			case <-time.After(a.grace): // a client that doesn't read
+			}
 		}
 		_ = a.client.Close()
 	}()

@@ -19,11 +19,15 @@ func (s *session) notified(method string, params json.RawMessage) {
 	q := s.quiet
 	s.mu.Unlock()
 	if q != nil {
+		s.release() // the rest isn't heard
 		q.notified(method, params)
 		return
 	}
 	switch method {
 	case "turn/started", "turn/completed":
+		if method == "turn/completed" {
+			s.release()
+		}
 		var n appserver.TurnNotification
 		if !s.decode(method, params, &n) {
 			// The turn's id alone still starts or ends the prompt's turn.
@@ -44,24 +48,7 @@ func (s *session) notified(method string, params json.RawMessage) {
 	case "item/agentMessage/delta", "item/reasoning/summaryTextDelta", "item/reasoning/textDelta", "item/reasoning/summaryPartAdded":
 		s.text(method, params)
 	case "item/started", "item/completed":
-		var n appserver.ItemNotification
-		if !s.decode(method, params, &n) {
-			return
-		}
-		it, ok := s.item(method, n.Item)
-		if !ok {
-			return
-		}
-		s.a.discover(s.id, s.id, it)
-		if t := s.running(); t != nil && t.compacts {
-			t.compactItem(n.TurnID, it.Type)
-		}
-		if method == "item/started" && it.Type != "userMessage" && it.Type != "contextCompaction" {
-			s.modelOutput()
-		}
-		for _, u := range s.tools.item(method == "item/started", it) {
-			s.update(u)
-		}
+		s.itemChanged(method, params)
 	case "item/commandExecution/outputDelta", "item/commandExecution/terminalInteraction", "item/mcpToolCall/progress":
 		var d appserver.Delta
 		if s.decode(method, params, &d) {
@@ -79,6 +66,31 @@ func (s *session) notified(method string, params json.RawMessage) {
 		s.turnError(params)
 	case "warning", "configWarning", "model/rerouted":
 		s.unthreaded(method, params)
+	}
+}
+
+// itemChanged takes an item's start or its end.
+func (s *session) itemChanged(method string, params json.RawMessage) {
+	var n appserver.ItemNotification
+	if !s.decode(method, params, &n) {
+		return
+	}
+	it, ok := s.item(method, n.Item)
+	if !ok {
+		return
+	}
+	if method == "item/completed" && it.Type == "agentMessage" {
+		s.release()
+	}
+	s.a.discover(s.id, s.id, it)
+	if t := s.running(); t != nil && t.compacts {
+		t.compactItem(n.TurnID, it.Type)
+	}
+	if method == "item/started" && it.Type != "userMessage" && it.Type != "contextCompaction" {
+		s.modelOutput()
+	}
+	for _, u := range s.tools.item(method == "item/started", it) {
+		s.update(u)
 	}
 }
 
@@ -114,7 +126,7 @@ func (s *session) text(method string, params json.RawMessage) {
 	}
 	switch method {
 	case "item/agentMessage/delta":
-		s.update(chunk("agent_message_chunk", d.ItemID, d.Delta))
+		s.say(d.ItemID, d.Delta)
 		return
 	case "item/reasoning/summaryPartAdded":
 		if !s.tools.summaryPart(d.ItemID) {
@@ -197,13 +209,13 @@ func (s *session) unthreaded(method string, params json.RawMessage) {
 			t.end(appserver.Turn{Status: "failed", Error: &appserver.TurnError{Message: w.Message}})
 			return
 		}
-		s.update(chunk("agent_message_chunk", "", "Warning: "+w.Message+"\n\n"))
+		s.aside(chunk("agent_message_chunk", "", "Warning: "+w.Message+"\n\n"))
 	case "configWarning":
 		text := w.Summary
 		if w.Details != nil && *w.Details != "" {
 			text += "\n\n" + *w.Details
 		}
-		s.update(chunk("agent_message_chunk", "", "Config warning: "+text+"\n\n"))
+		s.aside(chunk("agent_message_chunk", "", "Config warning: "+text+"\n\n"))
 	case "model/rerouted":
 		var r struct {
 			FromModel string `json:"fromModel"`
@@ -211,7 +223,7 @@ func (s *session) unthreaded(method string, params json.RawMessage) {
 			Reason    string `json:"reason"`
 		}
 		if s.decode(method, params, &r) {
-			s.update(chunk("agent_thought_chunk", "", "Model rerouted from "+r.FromModel+" to "+r.ToModel+" ("+r.Reason+").\n\n"))
+			s.aside(chunk("agent_thought_chunk", "", "Model rerouted from "+r.FromModel+" to "+r.ToModel+" ("+r.Reason+").\n\n"))
 		}
 	}
 }

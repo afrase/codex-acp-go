@@ -28,12 +28,12 @@ func replay(it appserver.Item) []acp.SessionUpdate {
 		}
 		return out
 	case "agentMessage":
-		return []acp.SessionUpdate{chunk("agent_message_chunk", it.ID, it.Text)}
+		return []acp.SessionUpdate{chunk("agent_message_chunk", it.ID, linkPages(it.Text))}
 	case "plan":
 		if it.Text == "" {
 			return nil
 		}
-		return []acp.SessionUpdate{chunk("agent_message_chunk", it.ID, it.Text)}
+		return []acp.SessionUpdate{chunk("agent_message_chunk", it.ID, linkPages(it.Text))}
 	case "reasoning":
 		parts := it.Summary
 		if len(parts) == 0 {
@@ -49,7 +49,7 @@ func replay(it appserver.Item) []acp.SessionUpdate {
 		if it.Type == "exitedReviewMode" {
 			verb = "Exited"
 		}
-		return []acp.SessionUpdate{chunk("agent_message_chunk", "", verb+" review mode: "+it.Review)}
+		return []acp.SessionUpdate{chunk("agent_message_chunk", "", verb+" review mode: "+linkPages(it.Review))}
 	case "commandExecution":
 		out := h.item(true, it)
 		if it.Status != "inProgress" {

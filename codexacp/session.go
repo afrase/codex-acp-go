@@ -40,15 +40,13 @@ type session struct {
 	published string                // the commands sent last, as JSON
 	stale     map[string]bool       // the turns interrupted, by id
 	tools     *tools
+	reply     reply
 	quiet     *quiet // takes the thread's notifications while it is opened again (reopened)
 }
 
 func newSession(a *agent, id, cwd string, config map[string]any) *session {
 	return &session{a: a, id: id, cwd: cwd, config: config, tools: newTools(), prompting: make(chan struct{}, 1), wake: make(chan struct{}), settings: settings{mode: defaultMode, collab: "default"}}
 }
-
-// update sends the client one of the session's updates.
-func (s *session) update(u acp.SessionUpdate) { s.a.update(s.id, u) }
 
 // open registers the session once its thread is open, with the models
 // it offers and the thread's own model and effort.
