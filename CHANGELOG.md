@@ -2,6 +2,13 @@
 
 All notable changes to this module. It follows [Semantic Versioning](https://semver.org); until 1.0, a minor version may change the API.
 
+## v0.8.0 (2026-12-31)
+
+- `codexacp`: a `_account/limits` extension method (`LimitsMethod`, `AccountLimits`, `AccountLimit`, `LimitWindow`): how much of its limits the account Codex is signed in to has used, from the app-server's `account/rateLimits/read`. It needs no session: no thread opens, no turn runs, no tokens are spent, and it can be asked while a turn runs. Every limit Codex lists comes with its id, its name, and each window's use, length and reset time as Codex gives them; what Codex leaves out is left out. A signed-out Codex, an API key, a model provider that tells no usage and a Codex too old to say are a `status`; a read that failed is an error, without the answer Codex quotes in it. `account` is a digest that tells one login or plan from another.
+- `codexacp`: `_account/limits/update` (`LimitsUpdateMethod`), a notification of the limits Codex hears with the model's responses (`account/rateLimits/updated`), for a client that sets `codexacp/limits` (`LimitsCapability`) in its `clientCapabilities`' `_meta`. Each reading is passed on once: every Codex thread keeps the last one it had and may tell it again after another thread told a newer one. A login that changes under the agent is told with the new `account`, or `signedOut`. Other clients see no change.
+- `codexacp`: `ReadLimits` reads the same from an `appserver.Conn`, for a program that runs an app-server with no agent around it.
+- `appserver`: `RateLimitsReadParams`, `RateLimitsReadResponse`, `RateLimitsNotification`, `RateLimitSnapshot`, `RateLimitWindow` and `SpendLimit`, the messages of `account/rateLimits/read` and `account/rateLimits/updated`.
+
 ## v0.7.0 (2026-12-26)
 
 No API change.
