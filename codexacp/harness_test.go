@@ -28,6 +28,7 @@ type client struct {
 	permit  func(*acp.RequestPermissionRequest) (*acp.RequestPermissionResponse, error)
 	elicit  func(*acp.CreateElicitationRequest) (*acp.CreateElicitationResponse, error)
 	forms   []string     // each form asked, as JSON
+	exts    []string     // each notification outside ACP: its method and params
 	log     func(string) // a live test's log of what the client got, if any
 }
 
@@ -60,6 +61,14 @@ func (c *client) SessionUpdate(_ context.Context, n *acp.SessionNotification) er
 	} else {
 		c.updates = append(c.updates, string(b))
 	}
+	c.mu.Unlock()
+	c.signal()
+	return nil
+}
+
+func (c *client) ExtNotification(_ context.Context, method string, params json.RawMessage) error {
+	c.mu.Lock()
+	c.exts = append(c.exts, method+" "+string(params))
 	c.mu.Unlock()
 	c.signal()
 	return nil

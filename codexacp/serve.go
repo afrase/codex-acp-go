@@ -51,6 +51,7 @@ type agent struct {
 	ctx    context.Context //nolint:containedctx // ends with the client's connection
 	grace  time.Duration   // interruptGrace, as Serve began
 	settle time.Duration   // compactSettle, as Serve began
+	limits limitsState
 
 	mu       sync.Mutex
 	server   *appserver.Conn
@@ -248,6 +249,7 @@ func (a *agent) Initialize(ctx context.Context, req *acp.InitializeRequest) (*ac
 	c := req.ClientCapabilities
 	a.forms = c != nil && c.Elicitation != nil && c.Elicitation.Form != nil
 	a.mu.Unlock()
+	a.limits.want(c)
 	return &acp.InitializeResponse{
 		ProtocolVersion: acp.LatestProtocolVersion,
 		AgentInfo:       &acp.Implementation{Name: Name, Title: "Codex", Version: Version},
@@ -308,8 +310,15 @@ func (r router) thread(method string, params json.RawMessage) string {
 }
 
 func (r router) Notified(method string, params json.RawMessage) {
-	if method == "account/login/completed" {
+	switch method { // the account's, of no thread
+	case "account/login/completed":
 		r.a.loginCompleted(params)
+		return
+	case "account/updated":
+		r.a.accountUpdated()
+		return
+	case "account/rateLimits/updated":
+		r.a.limitsUpdated(params)
 		return
 	}
 	tid := r.thread(method, params)

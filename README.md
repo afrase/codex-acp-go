@@ -183,6 +183,7 @@ func main() {
 | Tool calls | Commands, with their output streamed (`_meta.terminal_output_delta`, `_meta.terminal_exit`). File edits, as diffs. MCP tool calls. Web search. Image views. Compaction. Subagent calls, as plain calls. |
 | Permissions | Every approval Codex asks for in an open session goes to the client: commands (with Codex's own choices, such as "don't ask again" for a command prefix), file edits, and MCP tool approvals. A subagent's approvals go to the session whose turn started it, as codex-acp sends them, with the edit's diffs or the MCP call's title and input, as its calls aren't shown. The agent never allows anything itself. |
 | Questions | A plan-mode question (`request_user_input`) as a form, each answer with an optional note, if the client takes form elicitation. An MCP server's form too. A subagent's, in the session whose turn started it. |
+| Account limits | How much of its limits the account has used, on request and as Codex hears it, through an extension (see [below](#account-limits)). |
 | Commands | `/compact`: Codex summarizes the conversation to free up context, in the session's model, and the prompt ends when it has. Codex takes nothing with it, so a `/compact` with instructions, images or files is refused, saying so. When the conversation is too large even to compact, Codex compacts it without its images, and a line of text says so. Codex's skills, offered as `$name` commands. |
 | MCP | MCP servers from the client (stdio, HTTP), added to the thread's config. |
 
@@ -199,7 +200,7 @@ Not yet:
   are refused.
 - **Background terminals.** A command Codex leaves running shows as
   running until it ends; nothing stops it from the client.
-- **Rate limits**, and the AI-generated title Codex can make.
+- **The AI-generated title** Codex can make.
 - **Skipping a client's MCP server** that your Codex config already names.
 - **A question's auto-resolution timeout**, and requests for extra sandbox
   permissions (refused).
@@ -208,6 +209,44 @@ Not yet:
 - **MCP servers over SSE**, and ACP's own MCP transport.
 - **Windows** is not tested. The module builds there (CI checks that), but
   the tests run on macOS and Linux only.
+
+## Account limits
+
+`_account/limits` is an extension of this agent's: how much of its limits
+the account Codex is signed in to has used. It takes no params and needs
+no session. No thread opens, no turn runs and no tokens are spent: Codex
+asks its own service with its own login (`account/rateLimits/read`), and
+can be asked while a turn runs.
+
+```json
+{"status": "ok", "account": "5f0c1a9be27d4c36", "limits": [
+  {"id": "codex", "windows": [
+    {"kind": "primary", "usedPercent": 47, "minutes": 300, "resetsAt": 1798714237},
+    {"kind": "secondary", "usedPercent": 42, "minutes": 10080, "resetsAt": 1798966237}]}]}
+```
+
+- `status` is `ok`, or why there is nothing: `signedOut`, `none` (an API
+  key, or a model provider that tells no usage) or `unsupported` (Codex
+  is too old). A read that failed and may work later is an error.
+- `limits` has the plan's main limit, `codex`, and any that a model or a
+  feature has of its own, with a `name` to show. `reached` is Codex's word
+  for why a limit stops the user now.
+- A window's `kind` is `primary`, `secondary` or `individual` (the user's
+  own spending limit in a workspace or on a gateway). Its length is
+  whatever `minutes` says. What Codex leaves out is left out.
+- `account` is a digest that tells one login or plan from another. It is
+  the same from every agent on one login. An email can be guessed from
+  its digest, so treat it as you would the email.
+
+A client that sets `"codexacp/limits": true` in its `clientCapabilities`'
+`_meta` also gets `_account/limits/update` notifications, of the same
+shape. One has the limit Codex heard with a response of the model's, and
+says nothing of the others. Codex may tell a thread's old reading again,
+so the agent passes each on once. When the login changes, one comes with
+the new `account` and no limits, or `signedOut`.
+
+A program that runs an app-server of its own, with no agent, can read the
+same through `codexacp.ReadLimits`.
 
 ## How it relates to codex-acp
 
