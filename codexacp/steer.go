@@ -11,16 +11,20 @@ import (
 	"github.com/afrase/codex-acp-go/appserver"
 )
 
-// ExtMethod answers _session/steering; any other is Method not found.
+// ExtMethod answers _session/steering and LimitsMethod; any other is
+// Method not found.
 func (a *agent) ExtMethod(ctx context.Context, method string, params json.RawMessage) (any, error) {
-	if method != steering.Method {
-		return a.UnimplementedAgent.ExtMethod(ctx, method, params)
+	switch method {
+	case steering.Method:
+		var req steering.Request[acp.ContentBlock]
+		if json.Unmarshal(params, &req) != nil {
+			return nil, invalidParams("steering: params")
+		}
+		return a.steer(ctx, &req)
+	case LimitsMethod:
+		return a.accountLimits(ctx)
 	}
-	var req steering.Request[acp.ContentBlock]
-	if json.Unmarshal(params, &req) != nil {
-		return nil, invalidParams("steering: params")
-	}
-	return a.steer(ctx, &req)
+	return a.UnimplementedAgent.ExtMethod(ctx, method, params)
 }
 
 // steer adds a message to the session's running turn (turn/steer), as

@@ -40,6 +40,14 @@
 // agent opens the thread again for it, before and after, and runs `codex
 // debug models` once.
 //
+// # Account limits
+//
+// LimitsMethod, an extension, answers how much of its limits the account
+// Codex is signed in to has used, with no session and no turn. A client
+// that asks for it (LimitsCapability) also hears them as Codex does, with
+// the model's responses. ReadLimits reads them from an app-server with no
+// agent around it.
+//
 // # Signing in
 //
 // Without a login its provider needs, Codex can't open a session: the

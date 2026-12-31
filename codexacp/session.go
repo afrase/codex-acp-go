@@ -137,9 +137,9 @@ func (a *agent) models(ctx context.Context, provider string) ([]appserver.Model,
 // signedIn fails with Authentication required when Codex has no login
 // its provider needs, as codex-acp does before opening a thread.
 func (a *agent) signedIn(ctx context.Context) error {
-	var acct appserver.AccountReadResponse
-	if err := a.call(ctx, "account/read", appserver.AccountReadParams{}, &acct); err != nil {
-		return err
+	acct, err := a.readAccount(ctx)
+	if err != nil {
+		return clientError(err)
 	}
 	if !acct.SignedIn() {
 		return &acp.Error{Code: acp.ErrorCodeAuthenticationRequired, Message: "Authentication required"}
